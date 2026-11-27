@@ -159,6 +159,9 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
     if len(cands) > budget and decided < len(cands):
         warnings.append(f"{len(cands)} forget candidates wait, but the sleeps of the last {RECENT} days decided only {decided}; "
                         f"sleep more often (the plan grows when sleeps finish it)")
+    for k, was, now, b in usage.queue_growth(v, day) if not project else []:
+        warnings.append(f"the {k} queue grew from {was} to {now} in the last {usage.WEEK} days and is longer than the "
+                        f"{b} items the last sleep got done of it; sleep more often or check why that part is left undone")
     if lc["inbox_wait_days"] and due:
         warnings.append(f"{due} inbox lines are older than {lc['inbox_wait_days']} days")
     if (mm := prefix_mismatches(sel)):
@@ -173,7 +176,7 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
             "top_used": sorted((s for s in sel if total[s] > 0), key=lambda s: (-total[s], s))[:10],
             "total": total, "recent": recent, "last": last, "titles": {s: n.get("title") for s, n in sel.items()},
             "candidates": len(cands), "outlook": dict(sorted(outlook.items())),
-            "learned": learned, "budget": budget, "stability": stab,
+            "learned": learned, "budget": budget, "parts": usage.parts_text(v), "stability": stab,
             "sleeps": len(sleeps), "decided": decided, "vetoes": vetoes, "faded": faded,
             "inbound": inbound, "outdeg": {s: outdeg[s] for s in sel}, "dangling": dangling,
             "cross": cross if not project else Counter(),
@@ -231,7 +234,7 @@ def report(inv: dict, image: str | None = None) -> str:
             f"A note rests unused for its stability, which grows with each use or veto, the more the closer it was to "
             f"fading. Learned from this vault: a new note rests {lr[''] :.0f} days ("
             + ", ".join(f"{t} {x:.0f}" for t, x in sorted(lr.items()) if t) + "); a sleep takes "
-            f"{inv['budget']} items. Stability now: " + (f"median {median(st):.0f} days, at most {max(st):.0f}." if st else "n/a."),
+            f"{inv['budget']} items" + (f" ({inv['parts']})" if inv.get("parts") else "") + ". Stability now: " + (f"median {median(st):.0f} days, at most {max(st):.0f}." if st else "n/a."),
             f"Forget candidates now: {inv['candidates']}.",
             f"Sleeps in the last {RECENT} days: {inv['sleeps']}, deciding {inv['decided']} candidates "
             f"(archived or vetoed). In the last {WINDOW} days: {inv['vetoes']} vetoes, {inv['faded']} faded.", ""]

@@ -202,7 +202,8 @@ def test_a_duplicate_pair_is_part_of_the_plan_size_but_never_left(tmp_path):
     sb(root, "sleep", "begin")
     out = sb(root, "sleep", "plan")[1]
     assert "backward-euler-damping ~ implicit-euler-damping" in out
-    assert sleep.remembered(Vault(root), "work") == set()  # a pair is for the sleeper to judge; nothing to check afterwards
+    # the pair is upkeep work of the plan (its part), yet never part of the total left, which stays as in sb <= 0.3.6
+    assert sleep.remembered(Vault(root), "work") == {"condense:backward-euler-damping|implicit-euler-damping"}
     assert left(root) == (2, 0)
 
 

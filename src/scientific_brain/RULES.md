@@ -88,9 +88,9 @@ the sleep agent. It works in this order:
    sleep and prints a summary, each expired line apart and the dream count. It warns when more than
    {max_promotion_rate} of at least ten settled inbox lines were promoted.
 
-The plan touches at most {sleep_budget} notes and inbox lines, learned from past sleeps: inbox lines first, then
-forget candidates and duplicate pairs, then verify, then the rest. It reports what did not fit as
-`deferred`; do not work beyond it, but finish it: an unfinished plan shrinks the next.
+The plan touches about {sleep_budget} notes and inbox lines in three learned parts ({sleep_parts}): inbox,
+verify, forget and duplicates. It reports what did not fit as `deferred`; do not work beyond
+it, but finish it: undone work shrinks its part of the next plan.
 
 ## Never
 

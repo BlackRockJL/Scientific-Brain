@@ -297,9 +297,12 @@ def test_a_second_plan_does_not_turn_deferred_lines_into_undone_work(tmp_path):
     for k in range(45):
         sb(v, "capture", f"bulk line {k} subject{k}q{k}")
     write_log(v, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s"])
+    sb(v, "sleep", "baseline")  # no verify work: the plan is about inbox lines alone
     sb(v, "sleep", "begin")
-    first = re.findall(r"^- `([0-9a-f]+)` ", sb(v, "sleep", "plan")[1].split("## 1.")[1].split("## 2.")[0], re.M)
-    assert len(first) == 40
+    plan = sb(v, "sleep", "plan")[1]
+    first = re.findall(r"^- `([0-9a-f]+)` ", plan.split("## 1.")[1].split("## 2.")[0], re.M)
+    inbox_part = int(re.search(r"parts: inbox (\d+) of", plan)[1])
+    assert len(first) == inbox_part and 0 < inbox_part < 45  # the inbox part of the 40, the rest of the lines deferred
     for i in first:
         sb(v, "inbox", "resolve", i, "--drop")
     sb(v, "sleep", "plan")  # the sleeper looks at the dream pairs again

@@ -281,7 +281,7 @@ def cmd_stats(a):
     st = [x[4] for x in sc]
     print("stability (days a note rests unused): " + (f"min {min(st):.0f}, median {median(st):.0f}, max {max(st):.0f}" if st else "n/a"))
     print(f"learned: a new note rests {s0[''] :.0f} days (" + ", ".join(f"{t} {x:.0f}" for t, x in sorted(s0.items()) if t)
-          + f"), a sleep takes {usage.budget(v)} items")
+          + f"), a sleep takes {usage.budget(v)} items ({usage.parts_text(v)})")
     print(f"forget candidates: {len(usage.forget_candidates(v, day, sc))}")
     print(f"new notes in the last 7 days: {sum(0 <= (day - x[2]).days < 7 for x in sc)}")
     work = sleep.backlog(v, day)
@@ -409,12 +409,12 @@ def cmd_rules(a):
     lim = LIMITS
     try:
         v = find_vault()
-        b, lim = usage.budget(v), v.cfg["limits"]
+        b, lim, parts = usage.budget(v), v.cfg["limits"], usage.parts_text(v)
     except SbError as e:
         if not str(e).startswith(("no vault found", "SB_VAULT=")):  # a broken sb.toml is reported
             raise
-        b = usage.B0  # no vault: the start value
-    vals = {**lim, **LIFECYCLE, "sleep_budget": b, "sleep_days": usage.WEEK, "forget_budget": b}
+        b, parts = usage.B0, ", ".join(f"{k} shared" for k in usage.PARTS)  # no vault: the start value
+    vals = {**lim, **LIFECYCLE, "sleep_budget": b, "sleep_parts": parts, "sleep_days": usage.WEEK, "forget_budget": b}
     text = files("scientific_brain").joinpath("RULES.md").read_text(encoding="utf-8")
     print(re.sub(r"\{(\w+)\}", lambda m: str(vals.get(m[1], m[0])), text), end="")
 

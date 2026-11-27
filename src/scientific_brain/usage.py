@@ -317,33 +317,142 @@ def last_sleep(v: Vault) -> date | None:
     return at.date() if at else None
 
 
-def budget(v: Vault) -> int:
-    """Notes and inbox lines a sleep plan takes, learned from the sleeps so far (sleep.tsv: plan size, items left).
-    It starts at B0. A sleep that left more than a tenth of a full plan undone sets the next plan to what it did and
-    marks its size as too large (a limit under B_MIN says nothing, as the next plan is larger anyway); a plan smaller
-    than the budget says nothing about what the agent manages. A sleep that finished a full plan (at most a tenth
-    left) lets the plan grow by a quarter, but only halfway towards a size known to be too large; once just below it,
-    that limit moves up by one per sleep, so a stronger agent is found again without a plan far beyond what the last
-    one managed. Sleeps before 0.3 logged no size and count not. Notes parked as unverifiable (column 11) are out of
-    size and left, yet still fill the plan. Within B_MIN..B_MAX."""
+PARTS = ("inbox", "verify", "upkeep")  # parts of a sleep plan, each with its own learned budget; also the order of ties
+PART_COL = {"inbox": 11, "verify": 14, "upkeep": 17}  # sleep.tsv: 0-based column of a part's budget, size, left
+QUEUE_COL = 20  # sleep.tsv: queues after the sleep (inbox, verify, forget) from here on
+SLEEP_FIELDS = 23
+
+
+def digits(*xs) -> bool:
+    return all(x.isascii() and x.isdigit() for x in xs)
+
+
+def step(b: int, high, size: int, left: int, extra: int, floor: int, logged=None, done_counts=False):
+    """One sleep of the learning rule: (budget, known limit) after a plan of size items (extra: parked ones that filled
+    it) with left of them undone, planned with budget logged (default b). A plan smaller than its budget says nothing.
+    More than a tenth left of a full plan sets the budget to what was done and marks the size as a limit (only when what
+    was done reaches floor: a smaller limit says nothing); at most a tenth left grows it by a quarter, at least by one,
+    but only halfway towards a known limit, which rises by one per sleep once the budget is just below it. With
+    done_counts (parts, whose plan may exceed their budget by spilled room) a finished plan sets at least what was done."""
+    b = b if logged is None else logged
+    left = min(left, size)
+    full = size + extra >= b
+    if left * 10 > size:
+        if full:  # only a plan the budget filled tells the budget is too large
+            high, b = (size if size - left >= floor else None), size - left
+    elif full:
+        nb = max(round(b * 1.25), b + 1)
+        if high is not None:
+            if b >= high - 1:
+                high += 1
+            nb = min(nb, (b + high) // 2)
+        b = max(nb, b, size - left if done_counts else b)
+    return min(max(b, floor), B_MAX), high
+
+
+def total_budget(v: Vault) -> int:
+    """Notes and inbox lines a sleep plan takes as a whole, learned from the sleeps so far (sleep.tsv: plan size, items
+    left), the budget of sb <= 0.3.6. It starts at B0 and follows `step` within B_MIN..B_MAX. Sleeps before 0.3 logged
+    no size and count not. Notes parked as unverifiable (column 11) are out of size and left, yet still fill the plan.
+    It is the share of the parts not learned yet (`budgets`)."""
     b, high = B0, None
-    for r in v.rows("sleep.tsv", 11):
-        if not all(x.isascii() and x.isdigit() for x in r[8:10]) or int(r[8]) == 0:
+    for r in v.rows("sleep.tsv", SLEEP_FIELDS):  # all fields: with 11, the part columns would hang on to column 11
+        if not digits(*r[8:10]) or int(r[8]) == 0:
             continue
-        size, left = int(r[8]), min(int(r[9]), int(r[8]))
-        full = size + (int(r[10]) if r[10].isascii() and r[10].isdigit() else 0) >= b
-        if left * 10 > size:
-            if full:  # only a plan the budget filled tells the budget is too large
-                high, b = (size if size - left >= B_MIN else None), size - left
-        elif full:
-            nb = round(b * 1.25)
-            if high is not None:
-                if b >= high - 1:
-                    high += 1
-                nb = min(nb, (b + high) // 2)
-            b = max(nb, b)
-        b = min(max(b, B_MIN), B_MAX)
+        b, high = step(b, high, int(r[8]), int(r[9]), int(r[10]) if digits(r[10]) else 0, B_MIN)
     return b
+
+
+def budgets(v: Vault) -> tuple:
+    """(learned, F): part -> budget for each part learned from its own columns of sleep.tsv (budget the plan had, size,
+    items left), and F, the total budget the parts not learned yet share. A part is learned from its first full plan
+    on; its floor is one item. Undone work of one part thus shrinks only that part."""
+    rows, out = v.rows("sleep.tsv", SLEEP_FIELDS), {}
+    for k in PARTS:
+        c, b, high = PART_COL[k], None, None
+        for r in rows:
+            if not digits(*r[c:c + 3]) or int(r[c + 1]) == 0:
+                continue
+            logged, size, left = int(r[c]), int(r[c + 1]), int(r[c + 2])
+            extra = int(r[10]) if k == "verify" and digits(r[10]) else 0
+            if b is None and size + extra < logged:  # not full: says nothing, the part stays shared
+                continue
+            b, high = step(b or logged, high, size, left, extra, 1, logged, done_counts=True)
+        if b is not None:
+            out[k] = b
+    return out, total_budget(v)
+
+
+def budget(v: Vault) -> int:
+    """Capacity of a sleep, as `sleep_due`, stats and rules count it: the total budget F. A plan may be larger, as each
+    part with waiting work keeps its own learned room (`plan_parts`)."""
+    return total_budget(v)
+
+
+def plan_parts(learned: dict, f: int, queue: dict) -> tuple:
+    """(room per part, plan total) for queues of waiting items per part. A learned part gets its budget, at most its
+    queue; a part not learned yet its max-min fair share of F among all parts' demands, at least one item while work
+    waits, so it is learned and can grow. The total is F, or more when the parts' rooms add up to more; room under it
+    goes by spill. No part ever takes another's room, and a learned part without work holds none."""
+    demand = {k: min(learned[k], queue[k]) if k in learned else queue[k] for k in PARTS}
+    share = fair(f, demand)
+    room = {k: demand[k] if k in learned else max(share[k], 1 if queue[k] else 0) for k in PARTS}
+    if sum(room.values()) > B_MAX:
+        room = fair(B_MAX, room)
+    return room, min(max(f, sum(room.values())), max(B_MAX, f))
+
+
+def parts_text(v: Vault) -> str:
+    """'inbox 10, verify 8, upkeep shared' for stats, review and rules."""
+    learned, _ = budgets(v)
+    return ", ".join(f"{k} {learned[k]}" if k in learned else f"{k} shared" for k in PARTS)
+
+
+def queue_growth(v: Vault, day: date) -> list:
+    """(part, queue a week ago, queue now, items the last sleep did) for each part whose queue after the sleeps
+    (sleep.tsv columns 21 to 23: inbox, verify, forget) grew over the last WEEK days and is now longer than what the
+    latest sleep got done for that part (size minus left, columns 13 and 14, 16 and 17, 19 and 20): the part falls
+    behind. A learned budget would not do: a part may get more room by spill, or have none learned yet. The latest row
+    is compared with the latest one at least WEEK days older."""
+    rows = []
+    for r in v.rows("sleep.tsv", SLEEP_FIELDS):
+        try:
+            at = date.fromisoformat(r[0][:10])
+        except ValueError:
+            continue
+        if at <= day and digits(*r[QUEUE_COL:QUEUE_COL + 3]):
+            rows.append((at, [int(x) for x in r[QUEUE_COL:QUEUE_COL + 3]], r))
+    if not rows:
+        return []
+    rows.sort(key=lambda x: x[0])
+    now_at, now, last = rows[-1]
+    old = [q for at, q, _ in rows if (now_at - at).days >= WEEK]
+    if not old:
+        return []
+    took = {k: max(int(last[c + 1]) - int(last[c + 2]), 0) if digits(last[c + 1], last[c + 2]) else 0
+            for k, c in PART_COL.items()}
+    return [(k, old[-1][i], now[i], took[k]) for i, k in enumerate(PARTS) if now[i] > old[-1][i] and now[i] > took[k]]
+
+
+def fair(total: int, queues: dict) -> dict:
+    """Split total max-min fair among the queues (water filling): each gets min(queue, fair share), what a short queue
+    leaves goes to the others; integer remainders go in the order of the dict."""
+    out, left, open_ = {k: 0 for k in queues}, total, [k for k in queues if queues[k] > 0]
+    while left > 0 and open_:
+        share = left // len(open_)
+        if share == 0:
+            for k in open_[:left]:
+                out[k] += 1
+            break
+        nxt = []
+        for k in open_:
+            add = min(share, queues[k] - out[k])
+            out[k] += add
+            left -= add
+            if out[k] < queues[k]:
+                nxt.append(k)
+        open_ = nxt
+    return out
 
 
 def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | None = None) -> str | None:

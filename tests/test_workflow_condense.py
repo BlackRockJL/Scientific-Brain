@@ -342,20 +342,26 @@ def spread_pairs(n) -> list:
     raise AssertionError("no spread pairs")
 
 
-def test_a_pair_the_budget_cut_in_the_first_sleep_comes_back_in_its_turn(tmp_path, monkeypatch):
+def test_a_pair_the_budget_cut_comes_back_in_the_next_sleeps_not_in_its_turn(tmp_path, monkeypatch):
+    """sb 0.3.7: the notes of a pair the budget cut are compared again in every plan until a plan lists the pair, so it
+    returns in the next sleeps; in 0.3.6 it waited for its turn (up to 30 days), when a newer note could hide it."""
     monkeypatch.setattr(usage, "B0", 10)  # the smallest plan
     pairs = spread_pairs(10)
     root, _ = world(tmp_path, pairs, fill=16)
-    first = pairs_of(sleep_on(root, monkeypatch, D0))
-    want = {frozenset(p) for p in pairs}
-    assert first < want and len(want - first) >= 4, f"the budget did not cut: {len(first)} of {len(want)} listed"
-    later = set()
-    for k in range(1, SPAN + 1):
-        day = D0 + timedelta(days=k)
-        later |= pairs_of(plan_on(root, monkeypatch, day))
-        fake_sleep(root, day)
-    assert want - first <= later, f"never listed again: {sorted(sorted(p) for p in want - first - later)}"
 
+    def judge(plan):  # the sleeper judges what it was given, so the cut is the budget's, not a throttled upkeep part
+        for a, b in sorted(sorted(p) for p in pairs_of(plan)):
+            sim.run(root, "sleep", "unrelated", a, b, "kept apart in the test")
+    first = pairs_of(sleep_on(root, monkeypatch, D0, judge))
+    want = {frozenset(p) for p in pairs}
+    cut = want - first
+    assert first < want and len(cut) >= 4, f"the budget did not cut: {len(first)} of {len(want)} listed"
+    later, n = set(), 0
+    while cut - later and n < len(cut):  # each sleep lists at least one pair, so as many sleeps as cut pairs suffice
+        n += 1
+        later |= pairs_of(sleep_on(root, monkeypatch, D0 + timedelta(days=n), judge))
+    assert cut <= later, f"never listed again: {sorted(sorted(p) for p in cut - later)}"
+    assert n < SPAN // 2, n  # long before any turn could bring them
 
 # ---- 6. the cycle is fixed: learned does not enter ------------------------------------------------------------------
 

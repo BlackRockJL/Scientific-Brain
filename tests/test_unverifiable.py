@@ -813,7 +813,7 @@ def test_a_planned_note_marked_unverifiable_is_no_rest_and_no_size(tmp_path):
     assert mark(root, "n1")[0] == 0 and left(root) == (0, 0, 1)
     code, out, _ = sb(root, "sleep", "done", "parked it")
     assert code == 0 and "left undone" not in out and "1 parked as unverifiable" in out
-    assert sleep_rows(root)[-1][8:] == ["0", "0", "1"]
+    assert sleep_rows(root)[-1][8:11] == ["0", "0", "1"]
 
 
 def test_without_marking_the_note_is_left(tmp_path):
@@ -822,7 +822,7 @@ def test_without_marking_the_note_is_left(tmp_path):
     code, out, _ = sb(root, "sleep", "done", "did nothing")
     assert code == 0 and out.splitlines()[0].endswith("; 1 of 1 planned items left undone")
     assert "parked as unverifiable" not in out
-    assert sleep_rows(root)[-1][8:] == ["1", "1", "0"]
+    assert sleep_rows(root)[-1][8:11] == ["1", "1", "0"]
 
 
 def test_a_note_marked_and_then_changed_is_left(tmp_path):
@@ -834,7 +834,7 @@ def test_a_note_marked_and_then_changed_is_left(tmp_path):
     assert left(root) == (1, 1, 0)
     code, out, _ = sb(root, "sleep", "done", "changed after")
     assert code == 0 and "1 of 1 planned items left undone" in out and "parked as unverifiable" not in out
-    assert sleep_rows(root)[-1][8:] == ["1", "1", "0"]
+    assert sleep_rows(root)[-1][8:11] == ["1", "1", "0"]
 
 
 def test_only_the_marked_ones_leave_size_and_count(tmp_path):
@@ -876,7 +876,7 @@ def test_a_sleep_without_a_plan_logs_three_zeros(tmp_path):
     begin(root)
     code, out, _ = sb(root, "sleep", "done", "nothing planned")
     assert code == 0 and "parked as unverifiable" not in out and "left undone" not in out
-    assert sleep_rows(root)[-1][8:] == ["0", "0", "0"]
+    assert sleep_rows(root)[-1][8:11] == ["0", "0", "0"]
 
 
 def test_a_note_parked_in_an_earlier_sleep_is_no_part_of_the_next(tmp_path, monkeypatch):
@@ -890,7 +890,7 @@ def test_a_note_parked_in_an_earlier_sleep_is_no_part_of_the_next(tmp_path, monk
     assert left(root) == (0, 0, 0)
     code, out, _ = sb(root, "sleep", "done", "second")
     assert code == 0 and "left undone" not in out and "parked as unverifiable" not in out
-    assert sleep_rows(root)[-1][8:] == ["0", "0", "0"]
+    assert sleep_rows(root)[-1][8:11] == ["0", "0", "0"]
 
 
 def test_a_mixed_sleep_parked_verified_and_open(tmp_path, monkeypatch):
@@ -903,7 +903,7 @@ def test_a_mixed_sleep_parked_verified_and_open(tmp_path, monkeypatch):
     assert left(root) == (3, 2, 1)
     code, out, _ = sb(root, "sleep", "done", "mixed")
     assert code == 0 and "2 of 3 planned items left undone" in out and "1 parked as unverifiable" in out
-    assert sleep_rows(root)[-1][8:] == ["3", "2", "1"]
+    assert sleep_rows(root)[-1][8:11] == ["3", "2", "1"]
     assert usage.budget(Vault(root)) == 1  # the parked note still filled the plan of 4: one of 3 done sets the budget
     assert parked(root) == {"m1"}
 
@@ -937,7 +937,7 @@ def test_five_sleeps_that_only_park_leave_the_budget_where_it_is(tmp_path, monke
             for i in range(3):
                 mk(root, f"w{3 * k + i}", 3 * k + i)
         out = one_sleep(root, monkeypatch, TODAY + timedelta(k), "all")
-        assert sleep_rows(root)[-1][8:] == ["0", "0", "3"] and "3 parked as unverifiable" in out and "left undone" not in out, k
+        assert sleep_rows(root)[-1][8:11] == ["0", "0", "3"] and "3 parked as unverifiable" in out and "left undone" not in out, k
         assert usage.budget(v) == 3, k
 
 
@@ -945,7 +945,7 @@ def test_the_same_sleeps_without_parking_pull_the_budget_down(tmp_path, monkeypa
     """Control: the open notes count as left and the budget falls to its floor."""
     root = vault_with(tmp_path, "u1", "u2", "u3")
     one_sleep(root, monkeypatch, TODAY, [])
-    assert sleep_rows(root)[-1][8:] == ["3", "3", "0"] and usage.budget(Vault(root)) == 1
+    assert sleep_rows(root)[-1][8:11] == ["3", "3", "0"] and usage.budget(Vault(root)) == 1
 
 
 def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeypatch, small_budget):
@@ -954,7 +954,7 @@ def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeyp
     root = vault_with(tmp_path, "u1", "u2", "u3")
     out = one_sleep(root, monkeypatch, TODAY, ["u1", "u2"])
     assert "1 of 1 planned items left undone" in out and "2 parked as unverifiable" in out
-    assert sleep_rows(root)[-1][8:] == ["1", "1", "2"]
+    assert sleep_rows(root)[-1][8:11] == ["1", "1", "2"]
     assert usage.budget(Vault(root)) == 1
 
 

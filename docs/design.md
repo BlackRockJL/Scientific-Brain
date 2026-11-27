@@ -176,21 +176,32 @@ The plan is computed without a model; the agent only judges.
   is rejected. Sleep recombines what is known; without links a note stays a filing-cabinet entry. The
   candidates are cheap and deterministic, the judgement is expensive, hence few pairs, and forgetting rejections
   with the same stability keeps the memory of them as light as the memory of notes.
-- **Budget:** a plan takes as many items as recent sleeps managed, learned from the size of each plan and the
-  items it left undone (an inbox line not booked, a candidate neither archived nor vetoed, a changed note
-  unverified), which `sleep done` logs. A verify note parked as unverifiable is neither left nor part of the logged plan
-  size, so unverifiability is no lack of capacity; their number is the eleventh column of `sleep.tsv` and is named
-  in the closing line. The budget reads it only to tell whether the plan was full, so parking hides no unfinished plan. It starts at 40. A sleep that left more than a tenth of a full plan undone (one
-  the budget filled; a smaller plan says nothing about the agent) sets the next plan to what it did and marks its
-  size as too large, unless what it did is below 10; a sleep that finished a full plan (at most a tenth left) lets it grow by a quarter,
-  but only halfway towards a size known to be too large, and once just below it, that limit moves up by one per
-  sleep. The plan thus settles just below what the agent manages instead of swinging around it, and still finds a
-  stronger agent again; it stays within 10 to 200. The plan is filled in the order consolidate, forget and condense
-  (each capped by its share of the waiting work), verify (unchecked), the rest of forget and condense, verify
-  (active); what does not fit is
-  reported as deferred. The caps keep a wave of candidates from starving the other phases, and no budget is left
-  unused while work waits. Size and work of a sleep are those of its first plan; a second plan in the same sleep
-  shows what is left or deferred and adds no work.
+- **Budget:** a plan has three parts, each with its own budget learned from `sleep.tsv`: inbox (open lines),
+  verify (notes new or changed since their last check) and upkeep (forget candidates, and near-duplicate pairs at two
+  items each). `sleep done` logs per part the budget the plan had, its size and the items left undone (a line not
+  booked; a note not verified, parked ones out of size and left; a candidate neither archived nor vetoed; a pair that
+  no archive, link, `sleep unrelated` or edit settled, an edit of a note on the verify list not counting), and the
+  queues after the sleep. Each part learns by the rule below from its own columns only, so work one part left undone
+  shrinks only that part: a sleep that skips verify no longer takes room from the inbox. Next to the parts the total
+  budget F is learned from the whole plan as in 0.3.6; it is the capacity behind "sleep due" and stats.
+- **The rule** (total and parts alike): a plan smaller than its budget says nothing about the agent. A sleep that left
+  more than a tenth of a full plan undone sets the budget to what it did and marks the size as too large, unless what
+  it did is below the floor; a sleep that finished a full plan lets it grow by a quarter (at least by one, and for a
+  part to at least what it did), but only halfway towards a size known to be too large, and once just below it, that
+  limit moves up by one per sleep. The budget thus settles just below what the agent manages instead of swinging
+  around it, and still finds a stronger agent again. F starts at 40 and stays within 10 to 200; a part has floor 1.
+  Notes parked as unverifiable (eleventh column) are neither size nor left, yet fill the plan, so unverifiability is
+  no lack of capacity. Nothing here is a tuning constant: the parts and their shares come from the log.
+- **Filling a plan:** a learned part gets its budget, at most its queue, whatever the others need; a part not learned
+  yet gets its max-min fair share of F among all parts' demands, at least one item while work waits, so it is learned
+  soon. The plan total is F, or the parts' rooms if they add up to more. Room under it goes item by item to the part
+  with the most waiting work per room, then to verify of the most active notes. Inside upkeep, forget and condense
+  share by their queues. Oldest inbox lines first; a due line is not forced in, since it expires only once shown. What
+  does not fit is reported as deferred. Size and work of a sleep are those of its first plan; a second plan in the same
+  sleep shows what is left or deferred and adds no work.
+- **Cut pairs:** the notes of near-duplicate pairs the budget cut are written to `.sb/condense.tsv` (replaced by each
+  live plan) and compared again in the next plan, so a cut pair comes back in the next sleep instead of in its turn,
+  when a newer note may already hide it.
 - **Waiting lines.** A line on `--wait` leaves the plan until it is due; then it comes back once, for a
   note or a drop. So a wait costs no room in the plans before and never counts as work left undone.
 - **Self-regulating period.** A sleep is due after seven days, or as soon as a full plan of work waits (open

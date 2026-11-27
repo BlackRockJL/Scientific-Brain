@@ -128,8 +128,8 @@ class Sim:
         # no inbox line expired undecided and none is left due
         assert "(no expired inbox lines)" in run(root, "inbox", "--expired"), run(root, "inbox", "--expired")
         assert "(no open inbox lines)" in run(root, "inbox", "--due"), run(root, "inbox", "--due")
-        # the plan stays within the learned budget, and wastes none of it while candidates wait
-        assert res["budget"] == before["budget"] and res["size"] <= res["budget"], (res["size"], res["budget"])
+        # the plan stays within its total, which is the learned capacity or more when the parts' rooms add up to more
+        assert res["budget"] >= before["budget"] and res["size"] <= res["budget"], (res["size"], res["budget"], before["budget"])
         sleeps = [r.split("\t") for r in (root / ".sb" / "sleep.tsv").read_text().splitlines()]
         assert int(sleeps[-1][8]) == res["size"] - res["parked"] and int(sleeps[-1][10]) == res["parked"], (sleeps[-1], res["size"], res["parked"])
         assert set(res["planned_forget"]) <= {c[0] for c in cands}

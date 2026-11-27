@@ -143,7 +143,9 @@ def test_budget_caps_the_plan_and_reports_deferred(tmp_path, monkeypatch):
     v = make_vault(tmp_path)
     out = sb(v, "sleep", "plan")[1]
     assert "touched: 3 of 3 (notes and inbox lines), deferred: 8" in out  # 11 items in the unlimited plan (see test above), 3 fit
-    assert "## 1. Consolidate: 3 open" in out and "## 4. Verify: 0 new" in out  # consolidate fills first
+    # no part fills first any more: inbox and verify share the budget max-min fair (upkeep has no work here)
+    assert "parts: inbox 2 of 2 (shared), verify 1 of 1 (shared), upkeep 0 of 0 (shared)" in out
+    assert "## 1. Consolidate: 2 open" in out and "## 4. Verify: 1 new" in out
 
 
 def test_veto_counts_as_use_and_is_logged(tmp_path):

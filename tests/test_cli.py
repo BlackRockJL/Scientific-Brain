@@ -154,14 +154,14 @@ def test_rules_have_no_open_placeholder_and_stay_within_1200_words(tmp_path):
     for where in (sb("unused", "rules"), sb(make_vault(tmp_path), "rules")):
         code, out, _ = where
         assert code == 0 and not re.search(r"\{\w*\}", out) and len(out.split()) <= 1200
-        assert "a week since the last sleep" in out and "at most 40 notes and inbox lines" in out
+        assert "a week since the last sleep" in out and "about 40 notes and inbox lines" in out
 
 
 def test_rules_show_the_learned_sleep_budget(tmp_path):
     v = make_vault(tmp_path)
     (v / ".sb" / "sleep.tsv").write_text("2026-11-01T12:00\t0\t0\t0\t0\t0\t0\tx\t40\t0\n", encoding="utf-8")  # a full plan, all done
     out = sb(v, "rules")[1]
-    assert "at most 50 notes and inbox lines" in out and "{" not in out
+    assert "about 50 notes and inbox lines" in out and "{" not in out
 
 
 @pytest.mark.parametrize("n", ["0", "-1", "x"])
