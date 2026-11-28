@@ -351,7 +351,7 @@ def test_sleep_comes_due_when_a_full_plan_of_work_waits(tmp_path, monkeypatch):
     sb(v, "sleep", "begin")
     sb(v, "sleep", "done", "first")
     out = sb(v, "stats")[1]
-    assert "waiting for a sleep: 3 (inbox 3, verify 0, forget 0), about 1 sleeps of 12" in out and "sleep due" not in out
+    assert "waiting for a sleep: 3 (inbox 3, verify 0, forget 0), a sleep is due at 12" in out and "sleep due" not in out
     for i in range(9):
         add_note(v, f"fresh-note-{i}")
     out = sb(v, "stats")[1]

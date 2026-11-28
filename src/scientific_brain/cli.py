@@ -37,7 +37,7 @@ links = 8
 """
 
 
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # date.fromisoformat alone also takes 20261108 and 2026-W45-1
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?")  # date.fromisoformat alone also takes 20261108 and 2026-W45-1
 
 
 def _sync(v, idx, full=False):
@@ -285,9 +285,9 @@ def cmd_stats(a):
     print(f"forget candidates: {len(usage.forget_candidates(v, day, sc))}")
     print(f"new notes in the last 7 days: {sum(0 <= (day - x[2]).days < 7 for x in sc)}")
     work = sleep.backlog(v, day)
-    budget = usage.budget(v)
+    due_at = usage.total_budget(v)
     print(f"waiting for a sleep: {sum(work.values())} (" + ", ".join(f"{k} {x}" for k, x in work.items())
-          + f"), about {-(-sum(work.values()) // budget)} sleeps of {budget}")
+          + f"), a sleep is due at {due_at}")
     last = usage.last_sleep(v)
     print("last sleep: " + (f"{last} ({(day - last).days} days ago)" if last else "never"))
     if sleep.stale(v, day):
@@ -570,7 +570,7 @@ def main(argv=None) -> int:
             raise ValueError
         usage.today()
     except ValueError:
-        print(f"sb: error: SB_TODAY must be YYYY-MM-DD, got {os.environ['SB_TODAY']!r}", file=sys.stderr)
+        print(f"sb: error: SB_TODAY must be YYYY-MM-DD or YYYY-MM-DDTHH:MM, got {os.environ['SB_TODAY']!r}", file=sys.stderr)
         return 2
     try:
         return a.fn(a) or 0

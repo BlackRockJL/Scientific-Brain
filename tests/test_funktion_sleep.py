@@ -133,9 +133,10 @@ def entry(planned, left):
 def test_a_small_plan_left_undone_does_not_throttle_the_budget(tmp_path):
     root = init_vault(tmp_path)
     write_log(root, "sleep.tsv", entry(5, 1))  # a plan of five, one left: says nothing about a budget of 40
-    assert usage.budget(Vault(root)) == 40
-    write_log(root, "sleep.tsv", entry(40, 30))  # a full plan with three quarters left does
-    assert usage.budget(Vault(root)) == 10
+    assert usage.total_budget(Vault(root)) == 40 and usage.budget(Vault(root)) == 40
+    write_log(root, "sleep.tsv", entry(40, 30))  # a full plan with three quarters left does: F falls to 10 ...
+    assert usage.total_budget(Vault(root)) == 10
+    assert usage.budget(Vault(root)) == 40  # ... but the next plan is not smaller than the one that left work (H)
 
 
 def test_a_crash_to_the_floor_recovers_within_a_few_full_sleeps(tmp_path):
@@ -278,7 +279,7 @@ def test_unverifiable_notes_do_not_starve_the_older_ones(tmp_path, monkeypatch):
     for k in range(14):
         add_note(v, f"claim-{k:02d}", title=f"Claim {k} uniqueword{k}x", cue=f"claim cue word{k}y", gist=f"Gist: word{k}z measured.",
                  extra={"created": f"2026-10-{10 + k:02d}", "updated": f"2026-10-{10 + k:02d}"})
-    write_log(v, "sleep.tsv", entry(40, 40))  # nothing done: budget 10
+    monkeypatch.setattr(usage, "B0", 10)  # small plans: with a log of a plan left undone H would hold the capacity at that plan
     assert usage.budget(Vault(v)) == 10
     seen = set()
     for d in range(2):

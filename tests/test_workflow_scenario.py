@@ -172,24 +172,27 @@ def test_wave_of_forget_candidates_is_worked_off_by_the_sleeps(tmp_path, monkeyp
     # while a wave waits, forget takes at least four fifths of the plan (the other phases are capped by their share of
     # the queue), and a sleep leaves at most what it did not list: archived and vetoed candidates are gone
     for r in rows[peak:]:
-        if r["c_cands"] >= r["c_budget"]:
-            assert r["forget_listed"] >= int(0.8 * r["c_budget"]), r
+        if r["c_cands"] >= r["budget"]:
+            assert r["forget_listed"] >= int(0.8 * r["budget"]), r
         assert r["c_new"] == r["c_new_shielded"], r  # a candidate the sleep made is the target of a note it merged away
         assert r["c_after"] <= max(0, r["c_cands"] - r["faded"] - r["vetoed"]) + r["c_new"], r
 
-    # the budget model: every sleep finishes its plan (the sleeper leaves under a tenth), so a full plan grows the budget by a
-    # quarter up to B_MAX. With four fifths of each plan for forget, the wave of c0 candidates needs n sleeps:
-    model, done, bb = [], 0, b0
-    while done < c0:
-        model.append(bb)
-        done += int(0.8 * bb)
-        bb = min(round(bb * 1.25), usage.B_MAX)
-    n = len(model)
-    assert [r["c_budget"] for r in rows[peak:peak + n]] == model, ([r["c_budget"] for r in rows[peak:peak + n]], model)
+    # the budget model of 0.3.8: every sleep finishes its plan (the sleeper leaves under a tenth). The first sleep of the wave
+    # takes at least the capacity C of the plan (b0), forget at least four fifths of it, and leaves the rest of the wave waiting; a part
+    # whose work waits after a finished sleep may take all that waited next time, so its budget jumps to B_MAX and from then on
+    # every plan has B_MAX items while that many candidates wait (no growth by a quarter, no 30 small sleeps). With four
+    # fifths of each plan for forget, the wave of c0 candidates needs at most n sleeps:
+    first, later = int(0.8 * b0), int(0.8 * usage.B_MAX)
+    n = 1 + -(-(c0 - first) // later)
+    # the plan of the wave sleep is at least the capacity C (b0): the parts that earlier sleeps learned may add up to more
+    assert rows[peak]["size"] >= b0 and rows[peak]["size"] == rows[peak]["budget"], (rows[peak]["size"], rows[peak]["budget"], b0)
+    for r in rows[peak + 1:]:
+        if r["c_cands"] >= usage.B_MAX:  # as many waiting as a full plan holds: the plan is a full one
+            assert r["size"] == usage.B_MAX == r["budget"], r
     assert len(rows) >= peak + n, f"the run is too short for the {n} sleeps the wave needs"
     # so after n sleeps no candidate is left but those that arrived meanwhile (notes of the seeded stream fading)
     arrived = sum(max(0, rows[k + 1]["c_cands"] - rows[k]["c_after"]) for k in range(peak, peak + n - 1))
-    assert rows[peak + n - 1]["c_after"] <= arrived, (rows[peak + n - 1]["c_after"], arrived, n, model)
+    assert rows[peak + n - 1]["c_after"] <= arrived, (rows[peak + n - 1]["c_after"], arrived, n, first, later)
     assert rows[-1]["c_after"] <= int(0.2 * rows[-1]["c_budget"]), rows[-1]  # a settled run leaves next to nothing
 
     # inbox: DUE lines and waiting lines occurred, none expired (checked after every sleep); verify backlog: only changed
@@ -207,7 +210,7 @@ def test_wave_of_forget_candidates_is_worked_off_by_the_sleeps(tmp_path, monkeyp
     left = [p for p in sim.dup_pairs if p[0] in live and p[1] in live]
     print("near-duplicate pairs built in:", len(sim.dup_pairs), "; both notes still in notes/ at the end:", len(left),
           "; listed by the first plan:", rows[0]["condense_listed"], "of which merged", rows[0]["merged"])
-    print("wave needs", n, "sleeps (model budgets", model, "); verify backlog after each sleep", [r["verify_after"] for r in rows])
+    print("wave needs at most", n, "sleeps; plan sizes", [r["size"] for r in rows[peak:peak + n]], "; verify backlog after each sleep", [r["verify_after"] for r in rows])
 
 
 def test_regularly_used_notes_gain_stability_and_idle_notes_reach_the_threshold(tmp_path, monkeypatch):

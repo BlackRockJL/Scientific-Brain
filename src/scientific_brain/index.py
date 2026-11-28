@@ -33,7 +33,6 @@ PREFIX = re.compile(r"(?:slug|title|gist|cue|body|links):")  # only at the start
 TOKEN = re.compile(r"[^\W_]+")
 
 
-UMLAUT = str.maketrans("äöü", "aou")
 UE = re.compile(r"(?<![aeiouq])([aou])e(?=[a-z])(?![sd](?![a-z]))")
 DASHES = str.maketrans("–—", "--")
 POSSESSIVE = re.compile(r"['’]s$")
@@ -42,11 +41,18 @@ POSSESSIVE = re.compile(r"['’]s$")
 def fold(s: str) -> str:
     """Lower case, ß->ss, ä/ö/ü->a/o/u, then ae/oe/ue->a/o/u unless after a vowel or q (queue), at a word end (due)
     or before a final s or d there (values, does, continued); accents removed."""
-    s = unicodedata.normalize("NFC", s).lower().replace("ß", "ss").translate(UMLAUT)
+    s = unicodedata.normalize("NFC", s).lower().replace("ß", "ss").replace("ä", "a").replace("ö", "o").replace("ü", "u")
     s = UE.sub(r"\1", s)
     if s.isascii():  # NFKD changes nothing in ASCII and no ASCII character combines
         return s
-    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    return NON_ASCII.sub(_bare, s)  # ASCII is stable under NFKD and never combines, so runs of the rest fold apart
+
+
+NON_ASCII = re.compile(r"[^\x00-\x7f]+")
+
+
+def _bare(m) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", m.group()) if not unicodedata.combining(c))
 
 
 STOP = frozenset(map(fold, STOP_WORDS))

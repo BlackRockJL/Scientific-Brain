@@ -6,7 +6,7 @@ import re
 from bisect import bisect_right
 from collections import Counter
 from datetime import date
-from itertools import permutations
+from itertools import chain, permutations
 
 from . import inbox, usage
 from .index import fold, prepare
@@ -337,6 +337,9 @@ def load(v: Vault) -> dict:
     return out
 
 
+WORD = re.compile(r"\w+")
+
+
 def words(text) -> list:
     return list(dict.fromkeys(re.findall(r"\w+", text)))
 
@@ -345,23 +348,47 @@ class Holders:
     """Which notes contain a word as a substring of their folded text (as `cover` counts it), found in one string that
     joins all texts, so a word costs one scan of memory and not one test per note."""
 
-    def __init__(self, txt: dict):
+    def __init__(self, txt: dict, wsets: list | None = None):
         self.pos, self.memo, self.texts = {name: i for i, name in enumerate(txt)}, {}, list(txt.values())
-        self.starts, at = [], 0
-        for t in self.texts:
-            self.starts.append(at)
+        self.wsets, self.corpus, self.vocab = wsets, None, None
+
+    @staticmethod
+    def _joined(parts: list) -> tuple:
+        starts, at = [], 0
+        for t in parts:
+            starts.append(at)
             at += len(t) + 1
-        self.corpus = "\0".join(self.texts)
+        return "\0".join(parts), starts
+
+    @staticmethod
+    def _scan(corpus: str, starts: list, w: str) -> set:
+        """Indices of the parts of corpus that contain w: each find jumps to the next part, one scan in all."""
+        out, i, n = set(), corpus.find(w), len(starts)
+        while i >= 0:
+            d = bisect_right(starts, i) - 1
+            out.add(d)
+            i = corpus.find(w, starts[d + 1]) if d + 1 < n else -1
+        return out
 
     def of(self, w: str) -> frozenset:
-        """Indices of the notes whose text contains w."""
+        """Indices of the notes whose text contains w. A w of word characters lies inside one word of a text, so the
+        words are searched (about a tenth of the text) and their notes joined; any other w scans the texts."""
         if (hit := self.memo.get(w)) is None:
-            out, i, n = set(), self.corpus.find(w), len(self.starts)
-            while i >= 0:
-                d = bisect_right(self.starts, i) - 1
-                out.add(d)
-                i = self.corpus.find(w, self.starts[d + 1]) if d + 1 < n else -1
-            hit = self.memo[w] = frozenset(out)
+            if self.wsets is not None and WORD.fullmatch(w):
+                if self.vocab is None:
+                    holders: dict = {}
+                    for d, ws in enumerate(self.wsets):
+                        for u in ws:
+                            holders.setdefault(u, []).append(d)
+                    words = list(holders)
+                    self.vocab = (*self._joined(words), [holders[u] for u in words])
+                corpus, starts, notes_of = self.vocab
+                hit = frozenset(chain.from_iterable(notes_of[k] for k in self._scan(corpus, starts, w)))
+            else:
+                if self.corpus is None:
+                    self.corpus = self._joined(self.texts)
+                hit = frozenset(self._scan(*self.corpus, w))
+            self.memo[w] = hit
         return hit
 
     def some_cover(self, ws: list, skip: str, share: float) -> bool:
@@ -384,7 +411,8 @@ def plan(v: Vault, idx, day: date) -> str:
         if live:
             remember(v, kind, ids)
     txt = {s: fold(f"{n.get('title')} {n.get('cue')} {n.body}") for s, n in notes.items()}
-    df, lim = Counter(w for t in txt.values() for w in set(re.findall(r"\w+", t))), max(3, len(notes) // 2)
+    wsets = [set(re.findall(r"\w+", t)) for t in txt.values()]  # the words of each folded text, for df and `Holders`
+    df, lim = Counter(chain.from_iterable(wsets)), max(3, len(notes) // 2)
 
     kept = {}  # (text, lo, cap) -> keys: df and lim are fixed for this plan, so a text always gives the same keys
 
@@ -426,7 +454,7 @@ def plan(v: Vault, idx, day: date) -> str:
         return (day.toordinal() - int(hashlib.sha1(s.encode()).hexdigest()[:8], 16)) % span < gone
 
     found = {}  # near-duplicate pairs: frozenset -> coverage; notes changed or created since the last sleep, and the rest in turn
-    holds, apart = Holders(txt), locked(v, day, s0)  # a pair judged apart by `sleep unrelated` rests like a dream pair
+    holds, apart = Holders(txt, wsets), locked(v, day, s0)  # a pair judged apart by `sleep unrelated` rests like a dream pair
     again_cut = cut_pending(v, notes)
     for s, n in notes.items():
         if not fresh(s, n) and not turn(s) and s not in again_cut:
@@ -519,6 +547,8 @@ def plan(v: Vault, idx, day: date) -> str:
                            + ["condense:" + "|".join(sorted(p)) for p in dup]))
         rem("size", [str(len(touched))])
         rem("parts", [f"{k}:{had[k]}:{size[k]}" for k in usage.PARTS])
+        held = {"inbox": len(rest_q["inbox"]), "verify": len(rest_q["verify"]), "upkeep": len(rest_q["forget"]) + 2 * len(rest_q["condense"])}
+        rem("held", [f"{k}:{held[k]}" for k in usage.PARTS])  # work that waited and found no room: the evidence for more
     if live:
         n_ren = len(v.rows("renames.tsv", 5))
         for s in verify_a:
@@ -547,7 +577,7 @@ def plan(v: Vault, idx, day: date) -> str:
             "Check numbers against the sources and compare with the neighbours; then `sb sleep verified <slug>`. "
             "Mark only what you checked: that a note came from an inbox line is no check. A note that neither a source "
             "nor its neighbours can check goes to `sb sleep unverifiable <slug> \"reason\"` (refused while a source file "
-            "exists); a note you only lacked time for stays open and returns, and shrinks the verify part of the next plan. "
+            "exists); a note you only lacked time for stays open and returns, and the next sleep comes sooner. "
             "Finish verify before the dream."]
     for s in verify_a:
         n = notes[s]
@@ -811,6 +841,11 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
         b, _, n = rest_.partition(":")
         if k in usage.PARTS and usage.digits(b, n):
             plan[k] = (int(b), int(n))
+    held = {}
+    for x in remembered(v, "held"):
+        k, _, n = x.partition(":")
+        if k in usage.PARTS and usage.digits(n):
+            held[k] = int(n)
     left_k = dict.fromkeys(usage.PARTS, 0)
     park = f_left = 0
     if work:
@@ -849,7 +884,7 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
     parts = {}
     for k, (b, n) in plan.items():
         n = max(n - park, 0) if k == "verify" else n
-        parts[k] = (b, n, min(left_k[k], n))
+        parts[k] = (b, n, min(left_k[k], n), held.get(k, ""))
     return size, min(total_left, size), park, parts
 
 
@@ -868,9 +903,10 @@ def finish(v: Vault, summary: str, day: date) -> list:
         after = backlog(v, day, settled=True) if parts else {}  # queues after the sleep, before anything is written
         release(v, start)
         settle(v)
-        cols = [x for k in usage.PARTS for x in (parts.get(k) or ("", "", ""))] if parts else []
+        cols = [x for k in usage.PARTS for x in (parts.get(k) or ("", "", "", ""))[:3]] if parts else []
+        tail = [after["inbox"], after["verify"], after["forget"], *((parts.get(k) or ("",) * 4)[3] for k in usage.PARTS)] if parts else []
         v.append("sleep.tsv", usage.stamp(day), len(booked), prom, use["archive"], use["create"], use["veto"], len(expired), summary,
-                 size, left, park, *cols, *([after["inbox"], after["verify"], after["forget"]] if parts else []))
+                 size, left, park, *cols, *tail)
         m, fol, notes = usage.renames(v), usage.follower(v), load(v)
         nope = rejected_now(v, start)
         (v.sb_dir / SLEEPING).unlink()

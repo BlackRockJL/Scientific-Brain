@@ -904,7 +904,8 @@ def test_a_mixed_sleep_parked_verified_and_open(tmp_path, monkeypatch):
     code, out, _ = sb(root, "sleep", "done", "mixed")
     assert code == 0 and "2 of 3 planned items left undone" in out and "1 parked as unverifiable" in out
     assert sleep_rows(root)[-1][8:11] == ["3", "2", "1"]
-    assert usage.budget(Vault(root)) == 1  # the parked note still filled the plan of 4: one of 3 done sets the budget
+    assert usage.total_budget(Vault(root)) == 1  # the parked note still filled the plan of 4: one of 3 done sets the threshold
+    assert usage.budget(Vault(root)) == 3  # the capacity: H, the plan of 3 that left work
     assert parked(root) == {"m1"}
 
 
@@ -942,10 +943,10 @@ def test_five_sleeps_that_only_park_leave_the_budget_where_it_is(tmp_path, monke
 
 
 def test_the_same_sleeps_without_parking_pull_the_budget_down(tmp_path, monkeypatch, small_budget):
-    """Control: the open notes count as left and the budget falls to its floor."""
+    """Control: the open notes count as left and the threshold falls to its floor; the capacity stays at the plan (H)."""
     root = vault_with(tmp_path, "u1", "u2", "u3")
     one_sleep(root, monkeypatch, TODAY, [])
-    assert sleep_rows(root)[-1][8:11] == ["3", "3", "0"] and usage.budget(Vault(root)) == 1
+    assert sleep_rows(root)[-1][8:11] == ["3", "3", "0"] and usage.total_budget(Vault(root)) == 1 and usage.budget(Vault(root)) == 3
 
 
 def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeypatch, small_budget):
@@ -960,11 +961,12 @@ def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeyp
 
 def test_parking_cannot_hide_an_unfinished_full_plan(tmp_path, monkeypatch):
     """A plan of 15 with 3 parked and 9 of 12 left open is a full plan left unfinished: the budget falls to what was
-    done (3, floored at B_MIN), as a plan of 12 below a budget of 15 would otherwise say nothing."""
+    done (3, floored at B_MIN), as a plan of 12 below a budget of 15 would otherwise say nothing. The capacity holds at the
+    plan of 12 that left work (H)."""
     monkeypatch.setattr(usage, "B0", 15)
     root = vault_with(tmp_path)
     write_log(root, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 9, 3])
-    assert usage.budget(Vault(root)) == usage.B_MIN
+    assert usage.total_budget(Vault(root)) == usage.B_MIN and usage.budget(Vault(root)) == 12
     write_log(root, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 0, 3])
     assert usage.budget(Vault(root)) == round(usage.B0 * 1.25)
 

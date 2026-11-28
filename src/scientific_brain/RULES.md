@@ -90,7 +90,7 @@ the sleep agent. It works in this order:
 
 The plan touches about {sleep_budget} notes and inbox lines in three learned parts ({sleep_parts}): inbox,
 verify, forget and duplicates. It reports what did not fit as `deferred`; do not work beyond
-it, but finish it: undone work shrinks its part of the next plan.
+it, but finish it: undone work comes back sooner; plans grow while it waits.
 
 ## Never
 

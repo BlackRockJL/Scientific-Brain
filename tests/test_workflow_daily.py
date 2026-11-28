@@ -529,7 +529,7 @@ def test_hook_in_a_sleep_logs_the_edit_as_sleep_use_and_gives_it_back_at_done(tm
     assert code == 0, err
     back = [r for r in usage_rows(v) if r[3] == "late-note" and r[1] == "sync" and r[2] == "edit"]
     assert back  # an edit of a note the plan did not name is the main session's use: given back at done
-    assert re.search(r"verify (\d+)", sb(v, "stats")[1])[1] == "1"  # late-note was never verified by a sleep
+    assert re.search(r"waiting for a sleep: \d+ \(inbox \d+, verify (\d+)", sb(v, "stats")[1])[1] == "1"  # late-note was never verified by a sleep
     assert "late-note" in sb(v, "sleep", "begin")[1] + sb(v, "sleep", "plan")[1]
 
 
@@ -632,7 +632,7 @@ def test_new_during_a_sleep_is_booked_to_the_sleep_and_stays_out_of_the_daily_co
     assert code == 0 and "3 notes were created today already" in out
     # the notes of the main session were not verified by the sleep: they wait for the next one
     code, out, _ = sb(v, "stats")
-    assert int(re.search(r"verify (\d+)", out)[1]) >= 4
+    assert int(re.search(r"waiting for a sleep: \d+ \(inbox \d+, verify (\d+)", out)[1]) >= 4
 
 
 @pytest.mark.parametrize("args", [("capture", "a finding", "--sorce", "x.py"), ("capture", "--projekt", "heat", "a finding"),

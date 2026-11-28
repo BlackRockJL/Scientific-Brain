@@ -325,6 +325,13 @@ def downgrade(v, snapshot_columns=2):
     return old
 
 
+def apart(text):
+    """A report without what only rows of the current format can tell: part budgets learned from the part columns (the
+    `parts:` line of a plan, the parts after `a sleep takes N items`, the parts in review) that old rows cannot carry."""
+    text = re.sub(r"^parts: .*\n", "", text, flags=re.M)
+    return re.sub(r" \(inbox \w+, verify \w+, upkeep \w+\)| \(inbox \d+, verify \d+, upkeep \d+\)", "", text)
+
+
 @pytest.mark.parametrize("snapshot_columns", [2, 3])
 def test_logs_of_older_versions_give_the_same_numbers_and_are_rewritten_by_the_next_sleep(tmp_path, at, snapshot_columns):
     new = life(tmp_path, at)
@@ -338,7 +345,7 @@ def test_logs_of_older_versions_give_the_same_numbers_and_are_rewritten_by_the_n
     # reading: every report agrees (path names aside)
     for args in (("stats",), ("check",), ("sleep", "plan"), ("review",), ("map",), ("inbox",)):
         a, b = ok(new, *args), ok(oldv, *args)
-        assert a.replace(str(new), "V") == b.replace(str(oldv), "V"), args
+        assert apart(a).replace(str(new), "V") == apart(b).replace(str(oldv), "V"), args
     assert tsv(oldv, "snapshot.tsv")[0][-1] == "2"  # reading migrated the snapshot once
     assert hashes(new) == hashes(oldv)  # unchanged notes stay checked, the edited and the new one stay open
     assert waiting(oldv) == waiting(new)

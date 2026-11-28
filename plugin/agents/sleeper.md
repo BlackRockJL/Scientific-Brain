@@ -24,7 +24,7 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
    actually checked against a source or the neighbours; that a note came from an inbox line, or from this
    sleep, is no check. A note that neither a source nor its neighbours can check goes to
    `sb sleep unverifiable <slug> "reason"` (refused while a source file exists); it returns when changed or after
-   its rest. A note you only lacked time for stays open, returns, and shrinks the verify part of the next plan.
+   its rest. A note you only lacked time for stays open and returns; the next sleep comes sooner.
    Verify comes before the dream: do not start the dream while listed notes are open.
    If a numeric check needs more judgement than you can give, start one stronger subagent for it.
 6. **Dream.** For each listed pair read both notes. Link them when they meet in substance: one names, uses,
