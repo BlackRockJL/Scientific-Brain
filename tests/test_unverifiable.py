@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, write_log, via
 
 from scientific_brain import sleep, usage
 from scientific_brain.cli import main
@@ -854,7 +854,7 @@ def test_a_parked_and_a_verified_note(tmp_path):
     """One note parked, another verified: the plan of 2 is 1 item big and nothing is left."""
     root = planned(tmp_path, "n1", "n2")
     mark(root, "n1")
-    assert sb(root, "sleep", "verified", "n2")[0] == 0
+    assert sb(root, "sleep", "verified", "n2", "--via", via(root, "n2"))[0] == 0
     assert left(root) == (1, 0, 1)
 
 
@@ -862,7 +862,8 @@ def test_a_note_parked_and_then_verified_counts_as_verified(tmp_path):
     """Parked is only counted while the note is not verified: a verified one is a normal item."""
     root = planned(tmp_path, "n1")
     mark(root, "n1")
-    assert sb(root, "sleep", "verified", "n1")[0] == 0
+    mk(root, "nb")  # a neighbour to check against, after the plan
+    assert sb(root, "sleep", "verified", "n1", "--via", "nb")[0] == 0
     assert left(root) == (1, 0, 0)
 
 
@@ -903,7 +904,7 @@ def test_a_mixed_sleep_parked_verified_and_open(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "B_MIN", 1)
     root = planned(tmp_path, "m1", "m2", "m3", "m4")
     assert listed(root) == {"m1", "m2", "m3", "m4"} and left(root) == (4, 4, 0)
-    assert mark(root, "m1")[0] == 0 and sb(root, "sleep", "verified", "m2")[0] == 0
+    assert mark(root, "m1")[0] == 0 and sb(root, "sleep", "verified", "m2", "--via", via(root, "m2"))[0] == 0
     assert left(root) == (3, 2, 1)
     code, out, _ = sb(root, "sleep", "done", "mixed")
     assert code == 0 and "2 of 3 planned items left undone" in out and "1 parked as unverifiable" in out

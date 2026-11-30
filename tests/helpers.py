@@ -68,3 +68,8 @@ def write_log(vault, name, *rows):
     path.parent.mkdir(exist_ok=True)
     path.write_text("".join(("\t".join(map(str, r)) if isinstance(r, (tuple, list)) else r) + "\n" for r in rows), encoding="utf-8")
     return path
+
+
+def via(vault, *slugs) -> str:
+    """A neighbour to name in `sb sleep verified --via`: the first note in notes/ that is not among slugs."""
+    return next(p.stem for p in sorted((Path(vault) / "notes").rglob("*.md")) if p.stem not in slugs)

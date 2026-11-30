@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, make_vault, sb, write_log
+from helpers import add_note, init_vault, make_vault, sb, write_log, via
 
 import scientific_brain
 from scientific_brain import links, sleep, usage
@@ -196,7 +196,7 @@ def test_a_note_edited_after_it_was_verified_is_not_blessed_by_done(tmp_path, mo
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
     assert "- cn-oscillations-large-time-step (new)" in sb(v, "sleep", "plan")[1]
-    sb(v, "sleep", "verified", "cn-oscillations-large-time-step")
+    sb(v, "sleep", "verified", "cn-oscillations-large-time-step", "--via", via(v, "cn-oscillations-large-time-step"))
     p = v / "notes" / "heat" / "cn-oscillations-large-time-step.md"
     p.write_text(p.read_text().replace("\n---\n\n", "\n---\n\nUnchecked new claim: the order is 2.7 here.\n\n", 1))
     sb(v, "sleep", "done", "x")
@@ -321,7 +321,7 @@ def test_a_replaced_sleep_keeps_the_verification_done(tmp_path, monkeypatch):
     at(monkeypatch, TODAY + timedelta(days=1))
     sb(v, "sleep", "begin")
     assert "- scheme-choice (changed)" in sb(v, "sleep", "plan")[1]
-    assert sb(v, "sleep", "verified", "scheme-choice")[0] == 0
+    assert sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))[0] == 0
     at(monkeypatch, TODAY + timedelta(days=3))  # abandoned; the marker is stale
     assert sb(v, "sleep", "begin")[0] == 0
     assert "- scheme-choice (changed)" not in sb(v, "sleep", "plan")[1]
@@ -358,7 +358,7 @@ def test_a_note_verified_before_its_name_was_reused_keeps_its_verification(tmp_p
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
     sb(v, "sleep", "plan")
-    sb(v, "sleep", "verified", "scheme-choice")
+    sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
     assert sb(v, "rename", "scheme-choice", "scheme-decision")[0] == 0
     add_note(v, "scheme-choice", title="Another scheme note")  # the freed name, unverified
     assert sleep.remembered_now(Vault(v), "verified") == {"scheme-decision"}
@@ -424,7 +424,7 @@ def test_sleep_verified_keeps_the_line_endings_of_the_note(tmp_path):
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
     before = p.read_bytes()
     sb(v, "sleep", "begin")
-    assert sb(v, "sleep", "verified", "crlf-note")[0] == 0
+    assert sb(v, "sleep", "verified", "crlf-note", "--via", via(v, "crlf-note"))[0] == 0
     after = p.read_bytes()
     assert b"verified: 2026-11-08\r\n" in after and re.sub(rb"verified:.*\r\n", b"", after) == before
 
@@ -435,7 +435,7 @@ def test_a_verified_note_with_a_lone_cr_stays_checked(tmp_path, monkeypatch):
     add_note(v, "lone-cr", body="\nline with a lone\rcarriage return\n")
     sb(v, "sleep", "begin")
     assert "- lone-cr (new)" in verify_section(v)
-    assert sb(v, "sleep", "verified", "lone-cr")[0] == 0
+    assert sb(v, "sleep", "verified", "lone-cr", "--via", via(v, "lone-cr"))[0] == 0
     sb(v, "sleep", "done", "s")
     at(monkeypatch, TODAY + timedelta(days=2))
     sb(v, "sleep", "begin")
@@ -460,7 +460,7 @@ def test_a_note_verified_and_edited_again_goes_before_never_checked_ones(tmp_pat
     p.write_text(p.read_text() + "\nsecond text\n")
     sb(v, "sleep", "begin")
     assert "- aaa-edited-twice (changed)" in verify_section(v)  # listed, then verified in the same sleep
-    assert sb(v, "sleep", "verified", "aaa-edited-twice")[0] == 0
+    assert sb(v, "sleep", "verified", "aaa-edited-twice", "--via", via(v, "aaa-edited-twice"))[0] == 0
     sb(v, "sleep", "done", "s1")
     at(monkeypatch, TODAY + timedelta(days=2))
     p.write_text(p.read_text() + "\nthird text\n")

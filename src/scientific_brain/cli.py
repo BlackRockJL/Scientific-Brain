@@ -280,7 +280,7 @@ def cmd_stats(a):
     st = [x[4] for x in sc]
     print("stability (days a note rests unused): " + (f"min {min(st):.0f}, median {median(st):.0f}, max {max(st):.0f}" if st else "n/a"))
     print(f"learned: a new note rests {s0[''] :.0f} days (" + ", ".join(f"{t} {x:.0f}" for t, x in sorted(s0.items()) if t)
-          + f"), a sleep takes {usage.budget(v)} items ({usage.parts_text(v)})")
+          + f"), a sleep takes {usage.plan_size(v)} items ({usage.parts_text(v)})")
     print(f"forget candidates: {len(usage.forget_candidates(v, day, sc))}")
     print(f"new notes in the last 7 days: {sum(0 <= (day - x[2]).days < 7 for x in sc)}")
     work = sleep.backlog(v, day)
@@ -336,7 +336,7 @@ def cmd_sleep(a):
     elif a.sub == "verified":
         if sleep.started(v) is None:
             raise SbError("sleep verified works only during a sleep (sb sleep begin)")
-        idx.update(sleep.mark_verified(v, a.slugs, day))
+        idx.update(sleep.mark_verified(v, a.slugs, day, a.via))
         print("verified: " + ", ".join(a.slugs))
     else:
         print("\n".join(sleep.finish(v, a.summary, day)))
@@ -412,7 +412,7 @@ def cmd_rules(a):
     lim = LIMITS
     try:
         v = find_vault()
-        b, lim, parts = usage.budget(v), v.cfg["limits"], usage.parts_text(v)
+        b, lim, parts = usage.plan_size(v), v.cfg["limits"], usage.parts_text(v)
     except SbError as e:
         if not str(e).startswith(("no vault found", "SB_VAULT=")):  # a broken sb.toml is reported
             raise
@@ -545,7 +545,9 @@ def main(argv=None) -> int:
     q.add_argument("a")
     q.add_argument("b")
     q.add_argument("reason")
-    sp.add_parser("verified", help="mark notes as checked").add_argument("slugs", nargs="+")
+    q = sp.add_parser("verified", help="mark notes as checked against a source or a neighbour note")
+    q.add_argument("slugs", nargs="+")
+    q.add_argument("--via", help="the entry of sources: or the neighbour note the notes were checked against (required)")
     q = sp.add_parser("unverifiable", help="park a note no source or neighbour can check; it returns when changed or after a rest")
     q.add_argument("slug")
     q.add_argument("reason")

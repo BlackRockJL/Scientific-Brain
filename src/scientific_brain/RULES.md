@@ -77,20 +77,19 @@ sleep agent. It works in this order:
      line cannot wait again and expires at `sleep done`). Lines captured twice are promoted.
    - Condense: for each near-duplicate pair merge into one note and archive the other with `--why superseded
      --superseded-by`, or keep both with sharper titles and cues.
-   - Forget: archive each candidate with `--why faded`, or keep it with `sb sleep veto <slug> "one sentence"`.
-     A veto counts as use.
+   - Forget: archive each candidate with `--why faded`, or keep it with `sb sleep veto <slug> "one sentence"`
+     on why its content holds. A veto counts as use. Archive a part note its main note marks outdated.
    - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
-     archive. Then the most active notes listed. `sb sleep verified <slug> ...` marks a checked note; only
-     verified notes leave the list. A note no source or neighbour can check: `sb sleep unverifiable <slug>
-     "reason"`; one you lacked time for comes first next time. Archive an answered question with its answer as successor.
+     archive. Then the most active notes listed. `sb sleep verified <slug> ... --via <source|neighbour>` marks a
+     checked note; only verified notes leave the list. A note no source or neighbour can check: `sb sleep
+     unverifiable <slug> "reason"`. Archive an answered question with its answer as successor.
    - Dream: link a pair (with a why) if they meet in substance, not only in words; else `sb sleep unrelated`.
 3. `sb sleep done "one-line summary"` expires the due inbox lines the plan showed and you left open, logs the
    sleep and prints a summary, each expired line apart and the dream count. It warns when the last week promoted
    inbox lines clearly more often than the vault did before.
 
-The plan touches about {sleep_budget} notes and inbox lines, shared fairly by inbox, verify, forget and duplicates
-({sleep_parts}); no list outgrows what sleeps get done. It reports the rest as `deferred`: do not work beyond it,
-but finish it, then dream.
+The plan holds about {sleep_budget} notes and inbox lines, what sleeps have shown they finish, shared fairly by inbox,
+verify, forget and duplicates ({sleep_parts}). Work all of it, then dream; `deferred` waits for the next sleep.
 
 ## Never
 

@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, write_log, via
 
 from scientific_brain import cli, sleep, usage
 from scientific_brain.vault import Vault
@@ -141,7 +141,7 @@ def test_reconsolidate_chain_wrong_note_returns_through_verify(tmp_path, at):
     changed, _ = verify_slugs(plan)
     assert sorted(changed) == ["cfl-limit", "scheme-choice"]  # old-grid is not among the changed ones
     assert section(plan, 4).count("(changed)") == 2  # both had a snapshot row: edited, not new
-    ok(v, "sleep", "verified", "cfl-limit", "scheme-choice")
+    ok(v, "sleep", "verified", "cfl-limit", "scheme-choice", "--via", via(v, "cfl-limit", "scheme-choice"))
     assert "slept 2026-11-06" in ok(v, "sleep", "done", "rechecked the two reopened notes")
     for s, p in (("cfl-limit", "heat"), ("scheme-choice", "heat")):
         assert f"verified: 2026-11-06" in read(v, f"notes/{p}/{s}.md")
@@ -286,7 +286,7 @@ def life(tmp_path, at):
     plan = ok(v, "sleep", "plan")
     changed, _ = verify_slugs(plan)
     assert {"scheme-choice", "gamma"} <= set(changed)
-    ok(v, "sleep", "verified", "scheme-choice")
+    ok(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
     ok(v, "sleep", "unverifiable", "gamma", "nothing states what gamma counts")
     ok(v, "sleep", "unrelated", "ftcs-limit", "remesh-run", "they share words only")
     ok(v, "sleep", "done", "first sleep after the baseline")
@@ -356,7 +356,7 @@ def test_logs_of_older_versions_give_the_same_numbers_and_are_rewritten_by_the_n
         ok(v, "sleep", "begin")
         changed, _ = verify_slugs(ok(v, "sleep", "plan"))
         assert sorted(changed) == ["cell-grid", "late-note"]
-        ok(v, "sleep", "verified", *changed)
+        ok(v, "sleep", "verified", *changed, "--via", via(v, *changed))
     outs = [ok(v, "sleep", "done", "second sleep") for v in (new, oldv)]
     assert outs[0] == outs[1]
     assert hashes(new) == hashes(oldv)
@@ -835,9 +835,9 @@ def test_a_note_archived_as_wrong_during_verify_is_not_left_undone(tmp_path, at)
     add_note(v, "bad-note", title="Bad note", cue="a broken note", gist="Gist: this one is false.")
     ok(v, "sleep", "begin")
     assert sorted(verify_slugs(ok(v, "sleep", "plan"))[0]) == ["bad-note", "good-note"]
-    ok(v, "sleep", "verified", "good-note")
+    ok(v, "sleep", "verified", "good-note", "--via", via(v, "good-note"))
     ok(v, "archive", "bad-note", "--why", "wrong", "--reason", "the number contradicts the source file")
-    assert "no note 'bad-note' in notes/" in fails(v, "sleep", "verified", "bad-note")
+    assert "no note 'bad-note' in notes/" in fails(v, "sleep", "verified", "bad-note", "--via", via(v, "bad-note"))
     out = ok(v, "sleep", "done", "verified one, archived one")
     assert "1 archived" in out and "left undone" not in out
     assert tsv(v, "sleep.tsv")[-1][3] == "1" and tsv(v, "sleep.tsv")[-1][9] == "0"  # one archived, nothing left of the plan

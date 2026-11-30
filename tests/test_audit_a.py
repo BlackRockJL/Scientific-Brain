@@ -3,7 +3,7 @@ import hashlib
 from datetime import date, timedelta
 
 import pytest
-from helpers import add_note, init_vault, make_vault, sb, write_log
+from helpers import add_note, init_vault, make_vault, sb, write_log, via
 
 from scientific_brain import inbox, sleep
 from scientific_brain.vault import SbError, Vault
@@ -50,7 +50,7 @@ def test_B2_verified_does_not_damage_a_note_whose_frontmatter_is_not_closed(tmp_
     p.write_text(p.read_text().replace("\n---\n", "\n", 1))  # closing fence gone
     before = p.read_text()
     sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", "scheme-choice")
+    sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
     after = p.read_text()
     assert after == before or after.startswith("---\n"), after[:60]
 
@@ -92,11 +92,12 @@ def test_B5_a_reused_slug_does_not_overwrite_the_renamed_notes_snapshot(tmp_path
     verified in one sleep."""
     v = init_vault(tmp_path)
     add_note(v, "old-name", project="p", title="Moved topic quokka", cue="quokka habitat", gist="Gist: quokka.")
+    add_note(v, "neighbour", project="p", title="Checked neighbour wombat", cue="wombat burrow", gist="Gist: wombat.")  # for --via
     sb(v, "sleep", "baseline")
     assert sb(v, "rename", "old-name", "aa-moved")[0] == 0
     add_note(v, "old-name", project="p", title="Fresh topic zebra", cue="zebra crossing", gist="Gist: zebra.")
     sb(v, "sleep", "begin")
-    assert sb(v, "sleep", "verified", "old-name", "aa-moved")[0] == 0
+    assert sb(v, "sleep", "verified", "old-name", "aa-moved", "--via", via(v, "old-name", "aa-moved"))[0] == 0
     sb(v, "sleep", "done", "both verified")
     plan = verify_a(v)
     assert "aa-moved" not in plan and "- old-name" not in plan, plan
@@ -206,7 +207,7 @@ def test_verified_refuses_a_note_without_closed_frontmatter_and_writes_nothing(t
     good = v / "notes" / "heat" / "ftcs-stability-limit.md"
     before = (bad.read_text(), good.read_text())
     sb(v, "sleep", "begin")
-    code, _, err = sb(v, "sleep", "verified", "ftcs-stability-limit", "scheme-choice")
+    code, _, err = sb(v, "sleep", "verified", "ftcs-stability-limit", "scheme-choice", "--via", via(v, "ftcs-stability-limit", "scheme-choice"))
     assert code == 2 and "scheme-choice" in err
     assert (bad.read_text(), good.read_text()) == before and "verified" not in marker(v)
 
@@ -216,7 +217,7 @@ def test_verified_with_an_unknown_slug_changes_nothing(tmp_path):
     good = v / "notes" / "heat" / "scheme-choice.md"
     before = good.read_text()
     sb(v, "sleep", "begin")
-    code, _, err = sb(v, "sleep", "verified", "scheme-choice", "no-such-note")
+    code, _, err = sb(v, "sleep", "verified", "scheme-choice", "no-such-note", "--via", via(v, "scheme-choice", "no-such-note"))
     assert code == 2 and "no note 'no-such-note'" in err
     assert good.read_text() == before and "verified\t" not in marker(v)
     with pytest.raises(SbError):
@@ -227,7 +228,7 @@ def test_verified_sets_the_frontmatter_field_and_keeps_updated(tmp_path):
     v = make_vault(tmp_path)
     p = v / "notes" / "heat" / "scheme-choice.md"
     sb(v, "sleep", "begin")
-    assert sb(v, "sleep", "verified", "scheme-choice")[0] == 0
+    assert sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))[0] == 0
     fm = p.read_text().split("\n---\n", 1)[0]
     assert f"verified: {TODAY}" in fm.splitlines()
     assert sleep.digest(Vault(v).read("notes/heat/scheme-choice.md")) == sleep.digest(Vault(v).read("notes/heat/scheme-choice.md"))

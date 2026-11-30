@@ -107,7 +107,7 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
             f = usage.fade_day(sc[s][4], sc[s][5], day)
             if f <= end:
                 outlook[f.strftime("%Y-%m")] += 1
-    learned, budget = usage.learned(v, day), usage.budget(v)
+    learned, budget = usage.learned(v, day), usage.plan_size(v)
     stab = sorted(sc[s][4] for s in sel if s in sc)
 
     recent_from = _shift(day, -RECENT).isoformat()

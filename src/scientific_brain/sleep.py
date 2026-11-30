@@ -16,9 +16,10 @@ from .vault import WIKI, SbError, Vault, clean, read_raw, write_atomic
 
 SLEEPING, SNAP = "sleeping", "snapshot.tsv"  # .sb/ files: running sleep (start date, then shown/planned/verified ids), slug+hash of checked notes
 DIGEST = "2"  # snapshot rows of this version hash a note without its ## Links section and with masked link targets
-HOT = 20  # verify (b) looks at the HOT most active notes and takes the oldest verified of them
+HOT, HOT_TAKE = 20, 10  # verify (b): of the HOT most active notes the HOT_TAKE oldest verified; activity has no scale to learn from
 UNRELATED = "unrelated.tsv"  # .sb/ file: date, slug, slug, reason, renames so far of every pair judged unrelated
 UNVERIFIABLE = "unverifiable.tsv"  # .sb/ file: date, slug, reason, renames so far, digest of every note parked as unverifiable
+VERIFIED = "verified.tsv"  # .sb/ file: date, slug, the source or neighbour it was checked against, renames so far
 LISTED = "listed.tsv"  # .sb/ file: date, slug, renames so far of every unchecked note a sleep plan listed under verify
 CUT = "condense.tsv"  # .sb/ file: date, slug, renames so far of the notes of near-duplicate pairs the last live plan cut or did not reach
 SEEDS, FAR_POOL = 20, 50  # dream: notes that seed the near pairs; most active concepts and derivations for the far pair
@@ -384,10 +385,10 @@ def baseline(v: Vault, day: date, seed_days: int | None = None) -> tuple:
 def spread(v: Vault, day: date, notes: dict, used: set) -> int:
     """Plain `baseline` after an import (E4): notes without any use that would fade by today or soon are not all forget
     candidates at once. Ordered by the day they fade on their own (then the oldest change first), as many as one plan
-    holds (C, `usage.budget`) keep it; each further one gets a start use that lets it fade from SEED_MIN days on, C notes
+    holds (C, `usage.plan_size`) keep it; each further one gets a start use that lets it fade from SEED_MIN days on, C notes
     per WEEK days, unless it fades later on its own (a seed sets the rest a later use grows from, so never a short one). So a sleep can always clear what fades, and an import fades one by one as with
     --seed. Returns the number of notes seeded."""
-    c = max(usage.budget(v), 1)
+    c = max(usage.plan_size(v), 1)
     sc = {x[0]: x for x in usage.scores(v, day)}
     bare = sorted(((usage.fade_day(sc[s][4], sc[s][5], day), str(n.get("updated") or n.get("created") or ""), s)
                    for s, n in notes.items() if s not in used and s in sc), key=lambda x: (x[0], x[1], x[2]))
@@ -495,7 +496,7 @@ class Holders:
 
 
 def plan(v: Vault, idx, day: date) -> str:
-    lc, notes, budget = v.cfg["lifecycle"], load(v), usage.budget(v)
+    lc, notes = v.cfg["lifecycle"], load(v)
     live = (st := started(v)) is not None and not stale(v, day)  # a forgotten marker is no running sleep: remember nothing, read nothing
 
     def rem(kind, ids):
@@ -546,15 +547,20 @@ def plan(v: Vault, idx, day: date) -> str:
 
     rest = parked(v, day, notes, s0)
     seen, since = last_listed(v, notes), last.isoformat() if last else ""
-    # oldest change first, so no note waits long; one the plans since the last sleep listed and left goes behind once,
-    # so a note the sleeper cannot get past blocks nothing and still returns; then edited before never-checked
-    changed = sorted((s for s, n in notes.items() if not checked(n, snap) and s not in rest),
-                     key=lambda s: (seen.get(s, "") >= since and s in seen, str(notes[s].get("updated") or notes[s].get("created")), s not in snap, s))
+    ours = planned(v, notes) if live else set()  # this sleep's first plan listed them: a later plan shows them again first
+    done_now = remembered_now(v, "verified", notes) if live else set()
+    # the longest waiting first, so no note waits long: a new note since it was created, a changed one since its last
+    # check (else since its change), so a note edited again and again still comes up (Z2); one the plans since the last
+    # sleep listed and left goes behind once, so a note the sleeper cannot get past blocks nothing and still returns
+    def waiting(s):
+        n = notes[s]
+        return str(n.get("verified") or (n.get("created") if s not in snap else n.get("updated")) or n.get("created"))
+    changed = sorted((s for s, n in notes.items() if not checked(n, snap) and s not in rest and s not in done_now),
+                     key=lambda s: (s not in ours, s not in ours and seen.get(s, "") >= since and s in seen, waiting(s), s not in snap, s))
     # the parts (inbox, verify, upkeep) split the capacity fairly (`usage.plan_parts`), each within the limit learned
     # from what the sleeper got done, so no part takes another's room and no list outgrows the sleeper
     week = usage.week_parts(v)
-    limits, cap = usage.budgets(v, week)
-    k_shown = usage.shown(v, cap, week)
+    limits, cap = usage.budgets(v)[0], usage.plan_size(v)
 
     found = {}  # near-duplicate pairs: frozenset -> coverage; notes changed or created since the last sleep, and the rest in turn
     holds, apart = Holders(txt, wsets), locked(v, day, s0)  # a pair judged apart by `sleep unrelated` rests like a dream pair
@@ -583,7 +589,7 @@ def plan(v: Vault, idx, day: date) -> str:
     unread = sum(x not in paired for x in todo[compared:])
     pairs_n = len(found_all) + (round(len(found_all) * unread / max(compared, 1)) if compared < len(todo) else 0)
     queue = {"inbox": len(queue_lines), "verify": len(changed), "upkeep": len(cands) + 2 * pairs_n}
-    eff, budget = usage.plan_parts(limits, cap, queue, k_shown)
+    eff, budget = usage.plan_parts(limits, cap, queue, usage.latest_done(week))
     # logged budget of a part: its limit, else its room where the room bound it, else the plan total (it could take more)
     had = {k: limits[k] if k in limits else eff[k] if queue[k] > eff[k] else budget for k in usage.PARTS}
     lines = queue_lines[:eff["inbox"]]  # oldest first; a due line expires only once shown, so one left out just waits
@@ -604,8 +610,9 @@ def plan(v: Vault, idx, day: date) -> str:
     rest_q = {"inbox": [r for r in queue_lines if r[0] not in taken_i], "verify": to_check[len(verify_a):],
               "forget": [x for x in cands if x[0] not in taken_f], "condense": [p for p in found_all if p not in taken_c]}
     while len(touched) < sum(eff.values()):  # a note in two parts counts once: the place it saved goes by pressure
-        more = {"inbox": rest_q["inbox"], "verify": rest_q["verify"] if len(verify_a) < limits.get("verify", budget) else [],
-                "upkeep": rest_q["forget"]}
+        more = {"inbox": rest_q["inbox"] if len(lines) < limits.get("inbox", budget) else [],
+                "verify": rest_q["verify"] if len(verify_a) < limits.get("verify", budget) else [],
+                "upkeep": rest_q["forget"] if size["upkeep"] < limits.get("upkeep", budget) else []}
         if not any(more.values()):
             break
         k = max((k for k in usage.PARTS if more[k]), key=lambda k: len(more[k]) / max(eff[k], 1))
@@ -614,7 +621,7 @@ def plan(v: Vault, idx, day: date) -> str:
         touched.add("inbox:" + x[0] if k == "inbox" else x if k == "verify" else x[0])
         size[k] += 1
     hot = sorted((x for x in sc if x[0] not in changed and x[0] not in rest), key=usage.active)[:HOT]
-    verify_b, oldest = [], sorted(hot, key=lambda x: (str(notes[x[0]].get("verified") or ""), x[0]))[:10]
+    verify_b, oldest = [], sorted(hot, key=lambda x: (str(notes[x[0]].get("verified") or ""), x[0]))[:HOT_TAKE]
     # the most active notes only join a plan that holds all waiting work, and once a verify list was left unfinished in
     # the week, only up to the longest one a sleep finished
     short = any(usage.unfinished(*p["verify"]) for p in week if "verify" in p)
@@ -646,6 +653,9 @@ def plan(v: Vault, idx, day: date) -> str:
         rem("parts", [f"{k}:{had[k]}:{size[k]}" for k in usage.PARTS])
         held = {"inbox": len(rest_q["inbox"]), "verify": len(rest_q["verify"]), "upkeep": len(rest_q["forget"]) + 2 * (pairs_n - len(dup))}
         rem("held", [f"{k}:{held[k]}" for k in usage.PARTS])  # work that waited and found no room: the evidence for more
+        busy = set(verify_a) | fading | {x for p in dup for x in p}  # a most active note already in other work counts there
+        rem("hot", [x[0] for x in verify_b if x[0] not in busy])  # the most active notes: done only once verified
+    rem("check", verify_a)  # every plan: the notes to check this sleep may verify or park (a later plan adds new ones)
     if live:
         n_ren = len(v.rows("renames.tsv", 5))
         for s in verify_a:
@@ -668,14 +678,16 @@ def plan(v: Vault, idx, day: date) -> str:
         a, b = sorted(p)
         out.append(f"- {a} ~ {b} (coverage {found[p]:.2f}; {notes[a].folder}, {notes[b].folder})")
     out += ["", f"## 3. Forget: {len(forget)} candidates",
-            "Archive with `sb archive <slug> --why faded`, or `sb sleep veto <slug> \"reason\"`."]
+            "Archive with `sb archive <slug> --why faded`, or `sb sleep veto <slug> \"reason\"`: why what this note states "
+            "still holds (a link from another note is no reason). A part note its main note marks as outdated is archived."]
     out += [f"- {s} [{t}] R={r:.2f} stability {S:.0f} days, last used {last_use.get(s)}" for s, t, r, S in forget]
     out += ["", f"## 4. Verify: {len(verify_a)} new or changed, {len(verify_b)} most active",
-            "Check numbers against the sources and compare with the neighbours; then `sb sleep verified <slug>`. "
-            "Mark only what you checked: that a note came from an inbox line is no check. A note that neither a source "
-            "nor its neighbours can check goes to `sb sleep unverifiable <slug> \"reason\"` (refused while a source file "
-            "exists). The plan holds what a sleep gets done: work every note; one left for lack of time returns first. "
-            "Then the dream, also while notes wait beyond this list."]
+            "Check numbers against the sources and compare with the neighbours; then `sb sleep verified <slug> --via "
+            "<source or neighbour>`, naming what you compared it with. Mark only what you checked: that a note came from an "
+            "inbox line is no check. A note that neither a source nor its neighbours can check goes to `sb sleep "
+            "unverifiable <slug> \"reason\"` (refused while a source file exists). Fewer notes checked well beat many "
+            "checked in passing. The plan holds what a sleep gets done: work every note. Then the dream, once each note "
+            "of this list is verified, parked or archived; notes waiting beyond it do not hold it up."]
     for s in verify_a:
         n = notes[s]
         out.append(f"- {s} ({'changed' if s in snap else 'new'}) [{n.get('type')}, {n.folder}] sources: " + (", ".join(n.get("sources", [])) or "none"))
@@ -843,11 +855,29 @@ def dream_pairs(v: Vault, notes, sc, day, found, keys, near, cover, fresh, s0=No
     return out
 
 
+def said(reason: str) -> str:
+    """A reason as compared between vetoes: folded words only."""
+    return " ".join(re.findall(r"\w+", fold(reason)))
+
+
 def veto(v: Vault, slug: str, reason: str, day: date):
-    if not v.find(slug, ("notes",)):
+    """Keep a forget candidate. The reason must say why its content still holds: it names something of the note's own
+    title or cue (links and slugs of other notes do not count: that a note is linked says nothing about its content),
+    and it was never given for another note (a stock sentence fits every note, so it checks none)."""
+    if not (rel := v.find(slug, ("notes",))):
         raise SbError(f"no note '{slug}' in notes/")
     if not clean(reason):
         raise SbError("a veto needs a reason of one sentence")
+    why = said(reason)
+    if (other := next((s for _, s, r in v.rows("vetoes.tsv", 3) if s != slug and said(r) == why), None)):
+        raise SbError(f"the same reason was given for {other}; say why the content of {slug} still holds")
+    n = v.read(rel)
+    bare = re.sub(r"\[\[[^\]]*\]\]", " ", reason)  # links, and slugs of notes written out, name other notes
+    bare = " ".join(w for w in bare.split() if not ("-" in (t := w.strip("()[]{}<>,;:.!?\"'`")) and v.find(t, ("notes",))))
+    own, toks = prepare(words(fold(f"{n.get('title')} {n.get('cue')}")))[0], words(fold(bare))
+    if not any(t.startswith(w) for w in own for t in toks):  # a word of the reason that begins with one of the note's
+        raise SbError(f"the reason names nothing of what {slug} states (its title or cue); say why its content still "
+                      "holds: that other notes link to it or that it belongs to a chain is no reason")
     usage.log(v, "veto", slug, day)
     v.append("vetoes.tsv", day.isoformat(), slug, reason)
 
@@ -871,6 +901,19 @@ def planned(v: Vault, notes) -> set:
             for item, n in remembered_rows(v, "work") for k, _, x in [item.partition(":")] if k == "verify"}
 
 
+def checklist(v: Vault, notes, hot=False) -> set:
+    """Current slugs of the notes any plan of the running sleep listed to check: the first plan's work and what a later
+    plan showed (a note created or changed during the sleep joins a later plan); with hot also the most active notes."""
+    fol, m = usage.follower(v), usage.renames(v)
+    return planned(v, notes) | {fol(x, n) if n is not None else current(m, notes, x)
+                                for kind in ("check", "hot")[:1 + hot] for x, n in remembered_rows(v, kind)}
+
+
+def unlisted(slug: str, what: str) -> SbError:
+    return SbError(f"{slug} is not on this sleep's verify lists, so it cannot be {what} now; run `sb sleep plan` again: "
+                   "a note that is due (new, changed or unchecked) joins it there, else it waits for a later sleep")
+
+
 def unverifiable(v: Vault, slug: str, reason: str, day: date):
     """Park a note no source or neighbour can check; it rests like a rejected pair (see `parked`)."""
     if started(v) is None:
@@ -880,8 +923,8 @@ def unverifiable(v: Vault, slug: str, reason: str, day: date):
     if not clean(reason):
         raise SbError("unverifiable needs a reason of one sentence")
     n = v.read(rel)
-    if slug not in planned(v, {slug: n}):
-        raise SbError(f"{slug} is not on this sleep's verify list")
+    if slug not in checklist(v, {slug: n}):
+        raise unlisted(slug, "parked")
     if checked(n, snapshot(v)):
         raise SbError(f"{slug} is checked; nothing to park")
     if p := source_found(v, n):
@@ -889,12 +932,43 @@ def unverifiable(v: Vault, slug: str, reason: str, day: date):
     v.append(UNVERIFIABLE, day.isoformat(), slug, reason, len(v.rows("renames.tsv", 5)), digest(n))
 
 
-def mark_verified(v: Vault, slugs, day: date) -> list:
+def source_entries(n) -> set:
+    """The entries of a note's `sources:`, each as a whole and each word of it with a `/` (as `source_found` reads them)."""
+    out = set()
+    for p in n.get("sources", []):
+        if p and p != "TODO":
+            out |= {p} | {w for w in (x.strip("()[]{}<>,;:\"'").removesuffix(".") for x in p.split()) if "/" in w}
+    return out
+
+
+def check_via(v: Vault, slug: str, n, via: str):
+    """A check names what the note was compared with: an entry of its `sources:` or another note in notes/."""
+    if via in source_entries(n) or (via != slug and v.find(via, ("notes",))):
+        return
+    if via == slug:
+        raise SbError(f"{slug} cannot be checked against itself; name a source or a neighbour note")
+    hint = f"; add it to the sources: of {slug} first" if source_found(v, {"sources": [via]}) else ""
+    raise SbError(f"--via {via} is neither in the sources: of {slug} nor a note in notes/{hint}; name the source or the "
+                  "neighbour you compared it with, or park the note with `sb sleep unverifiable`")
+
+
+def mark_verified(v: Vault, slugs, day: date, via: str | None = None) -> list:
     """Set verified: <day> in the frontmatter, leave updated alone and the line endings as they are; remember the
-    hash each note has now, so an edit after the check is not taken as checked; returns the paths."""
+    hash each note has now, so an edit after the check is not taken as checked; returns the paths. During a sleep only
+    a note a plan of it listed to check, and only with `via`, the source or neighbour it was checked against."""
     rels = [v.find(s, ("notes",)) or "" for s in slugs]
     if (bad := [s for s, r in zip(slugs, rels) if not r]):
         raise SbError(f"no note '{bad[0]}' in notes/")
+    if started(v) is not None:
+        notes = {s: v.read(r) for s, r in zip(slugs, rels)}
+        if remembered(v, "planday"):  # once a plan of this sleep ran, only what its plans listed: a list, not the vault
+            ok = checklist(v, notes, hot=True)
+            if (bad := [s for s in slugs if s not in ok]):
+                raise unlisted(bad[0], "verified")
+        if not clean(via or ""):
+            raise SbError("sleep verified needs --via: the source or neighbour note each note was checked against")
+        for s in slugs:
+            check_via(v, s, notes[s], clean(via))
     with v.locked():
         texts = []
         for rel in rels:
@@ -914,6 +988,8 @@ def mark_verified(v: Vault, slugs, day: date) -> list:
             write_atomic(v.root / rel, text)
             remember(v, "verified", [s])
             remember(v, "vhash", [f"{s}|{text_digest(text)}"])
+            if via and started(v) is not None:
+                v.append(VERIFIED, day.isoformat(), s, clean(via), len(v.rows("renames.tsv", 5)))
     return rels
 
 
@@ -927,7 +1003,8 @@ def leftover(v: Vault, day: date, start: date) -> tuple:
 
 def leftover_parts(v: Vault, day: date, start: date) -> tuple:
     """`leftover` and, per part, (budget, size, left) of the first plan: inbox lines not booked; verify notes neither
-    verified nor checked (parked ones out of size and left); forget candidates still candidates, and the two notes of
+    verified nor checked (parked ones out of size and left); 'hot': the most active notes the plan listed and of them
+    those not verified (in the size and the left of the total, which `usage.total` takes out again); forget candidates still candidates, and the two notes of
     a condense pair that none of archive, link, `sleep unrelated` or an edit in this sleep settled. Condense counts
     only in its part, so the total stays as in sb <= 0.3.6."""
     work = dict(remembered_rows(v, "work"))
@@ -944,7 +1021,7 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
         if k in usage.PARTS and usage.digits(n):
             held[k] = int(n)
     left_k = dict.fromkeys(usage.PARTS, 0)
-    park = f_left = 0
+    park = f_left = hot_n = hot_open = 0
     if work:
         m, fol = usage.renames(v), usage.follower(v)
         booked = {i for i, d, o in booked_now(v, start) if o != "expired"}
@@ -976,12 +1053,20 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
                 settled = (a not in notes or b not in notes or b in notes[a].targets or a in notes[b].targets
                            or frozenset((a, b)) in apart or bool({a, b} & edited - checking))
                 left_k["upkeep"] += 0 if settled else 2
-    total_left = left_k["inbox"] + left_k["verify"] + f_left
+        # a note to check that the sleeper verified beyond the first plan's list (a later plan showed it) is work done in
+        # place of one left on it; the most active notes are part of verify, done only once verified
+        hot = {follow(x, n) for x, n in remembered_rows(v, "hot")}
+        extra = {s for s in done if s not in checking and s not in hot}
+        hot_n, hot_open = len(hot), len(hot - done)
+        left_k["verify"] = max(left_k["verify"] - len(extra), 0)
+    total_left = left_k["inbox"] + left_k["verify"] + f_left + hot_open  # a most active note left unverified is not done
     size = max(size - park, 0)
     parts = {}
     for k, (b, n) in plan.items():
         n = max(n - park, 0) if k == "verify" else n
         parts[k] = (b, n, min(left_k[k], n), held.get(k, ""))
+    if parts:
+        parts["hot"] = (hot_n, hot_open)  # the most active notes listed, and of them not verified (columns 27 and 28)
     return size, min(total_left, size), park, parts
 
 
@@ -1043,7 +1128,8 @@ def finish(v: Vault, summary: str, day: date) -> list:
                 v.append("usage.tsv", d, "sleep", "claim", s)  # the note is the sleep's: it counts not for the day's limit
         settle(v)
         cols = [x for k in usage.PARTS for x in (parts.get(k) or ("", "", "", ""))[:3]] if parts else []
-        tail = [after["inbox"], after["verify"], after["forget"], *((parts.get(k) or ("",) * 4)[3] for k in usage.PARTS)] if parts else []
+        tail = [after["inbox"], after["verify"], after["forget"], *((parts.get(k) or ("",) * 4)[3] for k in usage.PARTS),
+                *parts["hot"]] if parts else []
         v.append("sleep.tsv", usage.stamp(day), len(booked), prom, use["archive"], use["create"], use["veto"], len(expired), summary,
                  size, left, park, *cols, *tail)
         m, fol, notes = usage.renames(v), usage.follower(v), load(v)

@@ -55,12 +55,11 @@ class VetoLife(sim.Life):
         vetoed = []
         for s in cands:
             if self.rng.random() < 0.84:
-                sim.run(v, "sleep", "veto", s, "needed for the next measurement")
+                sim.run(v, "sleep", "veto", s, f"{' '.join(sim.title_words(v, s))} is needed for the next measurement")
                 vetoed.append(s)
             else:
                 sim.run(v, "archive", s, "--why", "faded")
-        for k in range(0, len(items), 40):
-            sim.run(v, "sleep", "verified", *items[k:k + 40])
+        sim.verified(v, items)
         assert " 0 errors" in sim.run(v, "check")
         rec.update(forget=cands, vetoed=vetoed, idle=not (lines or cands or items))
         self.clock_at(rec["at"] + timedelta(minutes=self.sleep_minutes))

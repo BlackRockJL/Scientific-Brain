@@ -180,7 +180,7 @@ def test_every_command_reads_a_log_of_all_releases_and_the_next_sleep_heals_it(t
     run_ok(v, "sleep", "plan")
     assert "slept" in run_ok(v, "sleep", "done", "mixed log, one sleep")
     last = (v / ".sb" / "sleep.tsv").read_text(encoding="utf-8").splitlines()[-1]
-    assert last.count("\t") + 1 == 26, last  # the row of today has the full layout, whatever came before
+    assert last.count("\t") + 1 == 28, last  # the row of today has the full layout, whatever came before
     add_inbox(v, 250)
     assert "sleep due" not in run_ok(v, "hook", "session-start")  # an hour after a sleep nothing is due
     monkeypatch.setenv("SB_TODAY", f"{DAY}T18:30")
@@ -234,7 +234,7 @@ def lived_src(tmp_path_factory):
         os.environ["SB_TODAY"] = "2026-11-25T10:00"
         run_ok(v, "sleep", "begin")
         run_ok(v, "sleep", "plan")
-        run_ok(v, "sleep", "veto", "lived-12", "still needed for the paper")
+        run_ok(v, "sleep", "veto", "lived-12", "the lived note 12 on heat is still needed for the paper")
         run_ok(v, "sleep", "unrelated", "lived-01", "lived-02", "share words only")
         run_ok(v, "rename", "lived-05", "lived-05b")
         line = next(r.split("\t")[0] for r in (v / ".sb" / "inbox.tsv").read_text(encoding="utf-8").splitlines() if "line 0" in r)
@@ -443,7 +443,7 @@ def test_an_update_at_the_start_of_a_sleep_never_stops_it(tmp_path, monkeypatch,
     run_ok(v, "sleep", "plan")
     assert "slept" in run_ok(v, "sleep", "done", f"update case {case}")
     assert not (v / ".sb" / "sleeping").exists()
-    assert (v / ".sb" / "sleep.tsv").read_text(encoding="utf-8").splitlines()[-1].count("\t") + 1 == 26
+    assert (v / ".sb" / "sleep.tsv").read_text(encoding="utf-8").splitlines()[-1].count("\t") + 1 == 28
     assert "last sleep: 2026-11-29" in run_ok(v, "stats")
 
 

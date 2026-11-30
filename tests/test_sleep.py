@@ -2,7 +2,7 @@ import re
 from datetime import date
 
 import pytest
-from helpers import add_note, make_vault, sb
+from helpers import add_note, make_vault, sb, via
 
 from scientific_brain import usage
 from scientific_brain.index import Index
@@ -80,7 +80,7 @@ def test_verify_a_keeps_unverified_notes_until_a_sleep_verifies_them(tmp_path):
     v = make_vault(tmp_path)
     assert "## 4. Verify: 7 new or changed" in sb(v, "sleep", "plan")[1]
     sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", "scheme-choice", "couple-time-step-to-mesh")
+    sb(v, "sleep", "verified", "scheme-choice", "couple-time-step-to-mesh", "--via", via(v, "scheme-choice", "couple-time-step-to-mesh"))
     assert sb(v, "sleep", "done", "first")[0] == 0
     assert len(tsv(v, "snapshot.tsv")) == 3  # the two verified notes and the one verified before
     out = sb(v, "sleep", "plan")[1]
@@ -92,9 +92,10 @@ def test_verify_a_keeps_unverified_notes_until_a_sleep_verifies_them(tmp_path):
     out = sb(v, "sleep", "plan")[1]
     assert "- scheme-choice (changed) [decision, heat]" in out and "- fresh-note (new)" in out
     assert "## 4. Verify: 7 new or changed" in out and out.count("(changed)") == 1 and out.count("(new)") == 6
-    order = re.findall(r"^- ([a-z0-9-]+) \((?:new|changed)\)", out, re.M)  # the longest waiting change first
-    notes = {n.slug: n for n in (Vault(v).read(r) for r in Vault(v).scan("notes"))}
-    assert order == sorted(order, key=lambda x: str(notes[x].get("updated") or notes[x].get("created")))
+    order = re.findall(r"^- ([a-z0-9-]+) \((new|changed)\)", out, re.M)  # the longest waiting first: a new note since it was
+    notes = {n.slug: n for n in (Vault(v).read(r) for r in Vault(v).scan("notes"))}  # created, a changed one since its check
+    since = {x: str(notes[x].get("verified") or (notes[x].get("created") if k == "new" else notes[x].get("updated"))) for x, k in order}
+    assert [x for x, _ in order] == sorted(since, key=lambda x: since[x]), since
 
 
 def test_verify_a_lists_deferred_notes_again_after_done(tmp_path, monkeypatch):
@@ -118,7 +119,7 @@ def test_verified_marks_changes_hash_not(tmp_path):
     sb(v, "sleep", "begin")
     p = v / "notes" / "heat" / "scheme-choice.md"
     before = p.read_text()
-    assert sb(v, "sleep", "verified", "scheme-choice", "ftcs-stability-limit")[0] == 0
+    assert sb(v, "sleep", "verified", "scheme-choice", "ftcs-stability-limit", "--via", via(v, "scheme-choice", "ftcs-stability-limit"))[0] == 0
     text = p.read_text()
     assert "verified: 2026-11-08\n" in text and "updated: " + before.split("updated: ")[1].split("\n")[0] in text
     assert sb(v, "check")[0] == 0
@@ -126,15 +127,15 @@ def test_verified_marks_changes_hash_not(tmp_path):
     sb(v, "recall", "scheme", "choice")
     assert "work\tedit\tscheme-choice" not in (v / ".sb" / "usage.tsv").read_text()
     assert "(changed)" not in sb(v, "sleep", "plan")[1]  # verified does not make a note look changed
-    assert sb(v, "sleep", "verified", "scheme-choice")[0] == 2
-    code, _, err = sb(v, "sleep", "verified", "scheme-choice")
+    assert sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))[0] == 2
+    code, _, err = sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
     assert "only during a sleep" in err and code == 2
 
 
 def test_verify_b_takes_oldest_verified_of_the_active_notes(tmp_path):
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", "scheme-choice")
+    sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
     sb(v, "sleep", "done", "s")
     out = sb(v, "sleep", "plan")[1].split("## 4.")[1]
     assert "verified never)" not in out  # unchecked notes are in verify (a), not (b)
@@ -154,8 +155,8 @@ def test_budget_caps_the_plan_and_reports_deferred(tmp_path, monkeypatch):
 def test_veto_counts_as_use_and_is_logged(tmp_path):
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
-    assert sb(v, "sleep", "veto", "morton-mayers-assessment", "still the reference we cite")[0] == 0
-    assert tsv(v, "vetoes.tsv") == [["2026-11-08", "morton-mayers-assessment", "still the reference we cite"]]
+    assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite")[0] == 0
+    assert tsv(v, "vetoes.tsv") == [["2026-11-08", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite"]]
     assert usage.events(Vault(v))["morton-mayers-assessment"] == {TODAY: 1.0}  # counts although caller=sleep
     assert tsv(v, "usage.tsv")[-1] == ["2026-11-08", "sleep", "veto", "morton-mayers-assessment"]
     assert sb(v, "sleep", "veto", "ftcs-cfl-guess", "archived")[0] == 2  # only notes/
@@ -202,7 +203,7 @@ def test_forget_cap_binds_only_while_other_work_waits(tmp_path, monkeypatch):
     assert "## 3. Forget: 2 candidates" in out and "deferred: 0" in out  # budget left after verify takes the rest
     monkeypatch.setattr(usage, "B0", 4)  # 3 inbox lines leave room for 1; the share of forget in the queues rounds up to 1
     out = sb(v, "sleep", "plan")[1]
-    assert "## 3. Forget: 1 candidates" in out and re.search(r"touched: [1-4] of 4 ", out)  # a full plan keeps the cap
+    assert "## 3. Forget: 1 candidates" in out and "touched: 4 of 4" in out  # a full plan keeps the cap
 
 
 def test_condense_skips_linked_parts(tmp_path):
@@ -277,7 +278,9 @@ def test_plan_lists_forget_candidates_with_last_use(tmp_path):
 def baseline(v):
     """A first sleep that verifies every note, so the snapshot holds all of them."""
     sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", *sorted(p.stem for p in (v / "notes").rglob("*.md")))
+    every = sorted(p.stem for p in (v / "notes").rglob("*.md"))
+    sb(v, "sleep", "verified", *every[1:], "--via", every[0])
+    sb(v, "sleep", "verified", every[0], "--via", every[1])
     sb(v, "sleep", "done", "baseline")
 
 
@@ -548,8 +551,7 @@ def test_deferred_counts_notes_not_refusals(tmp_path, monkeypatch):
     assert "## 3. Forget: 2 candidates" in full and "deferred: 0" in full
     n = int(full.split("touched: ")[1].split(" ")[0])
     monkeypatch.setattr(usage, "B0", 3)
-    m = re.search(r"touched: (\d+) of 3 \(notes and inbox lines\), deferred: (\d+)", sb(v, "sleep", "plan")[1])
-    assert m and int(m[1]) <= 3 and int(m[2]) == n - int(m[1])  # a note both in verify and forget counts once
+    assert f"touched: 3 of 3 (notes and inbox lines), deferred: {n - 3}" in sb(v, "sleep", "plan")[1]  # the plan fills up
 
 
 def test_a_second_sleep_on_the_same_day_counts_only_its_own_work(tmp_path):

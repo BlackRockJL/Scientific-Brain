@@ -1,13 +1,12 @@
 """sb part limits (inbox, verify, upkeep): week log, limits, capacity, shown size, due clock, plan filling, the log, display.
 
 The expectations come from the docstrings of `usage.py` and `sleep.plan`, worked out by hand, not from reading the code. A
-row of sleep.tsv has 26 fields; the last three are `held` per part (work that waited and found no room). `week_parts` reads
-the rows of the week up to the latest sleep. A part has a limit only on evidence of overload: two larger plans that got less
-done than the best one, or a best plan whose part alone was left mostly undone (a probe halfway down); nothing done, or
-several parts unfinished, teaches nothing; a part without a limit is unbounded. The capacity is C = max(F, D, H, the latest
-finished plan with its held work), at most max(B_MAX, F); the size K the sleeper has shown is C until a plan of the week was
-left unfinished. The parts share K fairly, what C holds beyond K goes to verify, and the plan total is C or more only by
-single items. A sleep is due from a full plan, falling linearly with the time since the last sleep to zero after half the
+row of sleep.tsv has 28 fields: then `held` per part (work that waited and found no room) and the most active notes listed and
+left (0.3.9). `week_parts` reads the rows of the week up to the latest sleep. A part has a limit only on evidence of overload
+(`usage.learn_limit`, over the whole log): its list left mostly undone on two days in a row; nothing done, a list a longer one
+outdid, or several parts unfinished teaches the part nothing; a part without a limit is unbounded. The capacity C = max(F, D,
+H, the latest finished plan with its held work) stays for old logs; the plan offers `plan_size`, which the parts share fairly
+(at least one item each and what the latest sleep did of it), the total that or more only by these floors. A sleep is due from a full plan, falling linearly with the time since the last sleep to zero after half the
 time a full plan takes to come in.
 """
 
@@ -21,7 +20,7 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, write_log, via
 
 from scientific_brain import inbox, sleep, usage
 from scientific_brain.vault import Vault
@@ -88,9 +87,10 @@ def pk(n, k, size, done, **kw):
 
 
 def limited(**limits):
-    """Rows that give each named part exactly this limit: a finished plan of n items, then two larger ones with none done."""
-    return [row(stamp=f"2026-11-02T12:{3 * i + j:02d}", **{k: (n, s, left)})
-            for i, (k, n) in enumerate(limits.items()) for j, (s, left) in enumerate([(n, 0), (n + 1, n + 1), (n + 2, n + 2)])]
+    """Rows that give each named part exactly this limit n (at least 2): a list of 2n - 1 items with one done, on two days in
+    a row, so the limit lies halfway between the most done and the failed list (`usage.learn_limit`; one day sets none)."""
+    return [row(stamp=f"2026-11-0{1 + j}T11:{i:02d}", **{k: (n, 2 * n - 1, 2 * n - 2)})
+            for i, (k, n) in enumerate(limits.items()) for j in range(2)]
 
 
 def full(n, size, done, held=(0, 0, 0)):
@@ -173,12 +173,13 @@ def test_the_total_of_a_23_field_row_is_that_of_0_3_6(root):
 # ---- 3. week_parts reads the part columns --------------------------------------------------------------------------
 
 def test_week_parts_reads_size_done_hot_held_wait_after_and_time_of_a_row(root):
-    # 25 touched, 15 in the parts: the 10 most active notes beyond them count to verify, as done
+    # 25 touched, 15 in the parts: the 10 most active notes beyond them count to verify, as done (a row without columns 27, 28)
     write_log(root, "sleep.tsv", row(stamp="2026-11-05T12:00", total=(25, 4), park=2, inbox=(40, 5, 1), verify=(40, 5, 0),
                                      upkeep=(40, 5, 5), queues=(3, 4, 5), held=(1, 2, 3)))
     (p,) = usage.week_parts(Vault(root))
-    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "held": 6, "at": datetime(2026, 11, 5, 12),
-                 "after": 12, "wait": 5 + 15 + 5 - 10 + 6}
+    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "hot_done": 10, "held": 6,
+                 "held_parts": {"inbox": 1, "verify": 2, "upkeep": 3}, "at": datetime(2026, 11, 5, 12),
+                 "after": 3 + 4, "wait": 5 + 15 - 10 + 2 + 1 + 2}  # inbox and verify only (pairs are no inflow), parked ones too
 
 
 def test_week_parts_takes_the_rows_within_a_week_of_the_latest_sleep_and_a_row_without_parts_as_empty(root):
@@ -186,7 +187,7 @@ def test_week_parts_takes_the_rows_within_a_week_of_the_latest_sleep_and_a_row_w
               row(stamp="2026-11-08T12:00"))
     week = usage.week_parts(Vault(root))
     assert [p.get("inbox") for p in week] == [(6, 6), None]  # 11-01 is exactly a week before the latest: in; 10-31 out
-    assert week[1] == {"hot": 0, "held": 0, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
+    assert week[1] == {"hot": 0, "hot_done": 0, "held": 0, "held_parts": None, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
 
 
 def test_the_parked_column_is_neither_size_nor_done_of_a_part(root):
@@ -217,8 +218,8 @@ def test_the_logged_budget_column_is_not_read_by_the_week(root, k, logged):
 
 @EACH_PART
 def test_a_broken_row_between_good_ones_does_not_disturb_the_limit(root, k):
-    rows = [pk(3, k, 20, 20), row(stamp=f"{ago(2)}T12:00", **{k: ("x", "y", "z")}), "garbage", pk(1, k, 30, 15), pk(0, k, 40, 15)]
-    assert learned(root, *rows) == {k: 25}  # the broken rows say nothing
+    rows = [pk(3, k, 20, 20), row(stamp=f"{ago(2)}T12:00", **{k: ("x", "y", "z")}), "garbage", pk(1, k, 30, 5), pk(0, k, 40, 5)]
+    assert learned(root, *rows) == {k: 17}  # the broken rows say nothing: (5 + 30) // 2
 
 
 def test_rows_that_end_before_a_triple_leave_that_part_alone(root):
@@ -242,7 +243,7 @@ def three_parts(**kw):
 def test_after_wait_and_held_are_read_from_the_queue_and_held_columns(root):
     write_log(root, "sleep.tsv", three_parts(queues=("5", "6", "7"), held=("1", "2", "3")))
     (p,) = usage.week_parts(Vault(root))
-    assert (p["after"], p["held"], p["wait"]) == (18, 6, 24 + 6)  # wait: what the plan found: its parts and what it held
+    assert (p["after"], p["held"], p["wait"]) == (11, 6, 16 + 3)  # inbox and verify: what the plan found and what it held
 
 
 @pytest.mark.parametrize("bad", ["x", "-3", "²", " 4", "4.0", "", "٣"])
@@ -253,23 +254,24 @@ def test_a_broken_queue_or_held_field_counts_as_nothing(root, bad):
     assert usage.week_parts(Vault(root))[0]["held"] == 4  # a held field that cannot be read is no work held
     write_log(root, "sleep.tsv", three_parts(queues=("5", "6", "7"), held=("1", "2", "3"))[:20])
     p = usage.week_parts(Vault(root))[0]
-    assert (p["after"], p["held"], p["wait"]) == (None, 0, 24)  # a row cut short has no queues and nothing held
+    assert (p["after"], p["held"], p["wait"]) == (None, 0, 16)  # a row cut short has no queues and nothing held
 
 
 # ---- 4. a part's limit: only on evidence of overload ----------------------------------------------------------------
 
-LIMITS = [  # plans (days ago, size, done) of one part in the week, and its limit (None: unlimited)
+LIMITS = [  # plans (days ago, size, done) of one part, and its limit (None: unlimited): `usage.learn_limit` (fixA review 3, 7)
     ([(3, 10, 10), (2, 20, 20), (1, 30, 30)], None),   # finished plans, however large: no overload
-    ([(1, 20, 20), (0, 30, 15)], None),                # one larger plan with less done is a weak sleep, not evidence
-    ([(3, 20, 20), (2, 30, 15), (1, 40, 15)], 25),     # two do: halfway between the best (20) and the smaller of them (30)
-    ([(3, 20, 20), (2, 33, 10), (1, 40, 5)], 26),      # (20 + 33) // 2
-    ([(4, 20, 20), (3, 30, 15), (2, 40, 15), (1, 25, 25)], 27),  # the sleeper managed 25: the limit closes in on 30
-    ([(3, 20, 15), (2, 30, 15), (1, 40, 15)], None),   # as much done is no overload: the smallest of them is the best
+    ([(1, 20, 20), (0, 30, 15)], None),                # half done is no overload
+    ([(3, 20, 20), (2, 30, 15), (1, 40, 15)], None),   # one list left mostly undone (40) is one weak sleep, not evidence
+    ([(3, 20, 20), (2, 33, 10), (1, 40, 5)], 21),      # two days in a row: halfway between the most done (10) and 33, from below
+    ([(4, 20, 20), (3, 33, 10), (2, 40, 5), (1, 25, 25)], 29),  # 25 finished confirms more: the next probes halfway to 33
+    ([(4, 20, 20), (3, 30, 15), (2, 40, 15), (1, 25, 25)], None),  # a finished plan between the weak ones: no two in a row
+    ([(3, 20, 15), (2, 30, 15), (1, 40, 15)], None),   # as much done, only the last mostly undone: no overload
     ([(2, 20, 0), (1, 30, 0)], None),                  # nothing done teaches nothing
-    ([(0, 20, 5)], 12),                                # alone and mostly left: probe halfway down to what was done
+    ([(0, 20, 5)], None),                              # one weak sleep, the only one of the week, sets no limit
     ([(0, 20, 10)], None),                             # half left is not mostly left
-    ([(2, 10, 3), (1, 20, 5)], None),                  # no probe when a smaller plan was in the week
-    ([(2, 30, 5), (1, 20, 5)], 12),                    # a larger one does not stop it: the best is the smaller of the two
+    ([(2, 10, 3), (1, 20, 5)], None),                  # the longer list got more done: output grows with the list
+    ([(2, 30, 5), (1, 20, 5)], 12),                    # the shorter list got as little done: halfway between 5 and 20
     ([(3, 10, 4), (2, 20, 8), (1, 40, 16)], None),     # a sleeper who does a share of every list gets no limit
     ([(3, 10, 5), (2, 20, 10), (1, 40, 20)], None),
 ]
@@ -282,17 +284,17 @@ def test_a_part_gets_a_limit_only_when_larger_plans_got_less_done(root, k, plans
 
 
 @EACH_PART
-@pytest.mark.parametrize("first,limit", [(7, 25), (8, None)])
-def test_only_the_week_up_to_the_latest_sleep_counts(root, k, first, limit):
-    rows = [pk(first, k, 20, 20), pk(3, k, 30, 15), pk(0, k, 40, 15)]  # the best plan, and the two larger ones
-    assert learned(root, *rows) == ({} if limit is None else {k: limit})
+@pytest.mark.parametrize("first", [7, 8, 30])
+def test_a_limit_is_not_forgotten_when_its_evidence_is_older_than_a_week(root, k, first):
+    rows = [pk(first + 1, k, 33, 10), pk(first, k, 40, 5), pk(0, k, 12, 12)]  # the overload, then a small plan finished today
+    assert learned(root, *rows) == {k: 21}  # a week of quiet does not let the next plan run into the same failure (fixA review 3)
 
 
 def test_a_sleep_that_left_several_parts_unfinished_teaches_no_probe(root):
-    only = row(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 0))  # verify alone was left mostly undone
-    assert learned(root, only) == {"verify": 12}
-    out_of_time = row(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 8))  # upkeep too: time ran out, not the list
-    assert learned(root, out_of_time) == {}
+    def two(**parts):
+        return [row(stamp=f"{ago(n)}T12:00", **parts) for n in (1, 0)]  # two days in a row
+    assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 0))) == {"verify": 12}  # verify alone
+    assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 8))) == {}  # upkeep too: time ran out
 
 
 def test_each_part_is_judged_on_its_own_columns(root):
@@ -306,7 +308,7 @@ def test_a_limit_is_cut_at_b_max(root, monkeypatch):
 
 def test_b_min_bounds_f_not_a_limit(root, monkeypatch):
     monkeypatch.setattr(usage, "B_MIN", 15)
-    write_log(root, "sleep.tsv", row(total=(40, 40), inbox=(20, 20, 15)))
+    write_log(root, "sleep.tsv", *[row(stamp=f"{ago(n)}T12:00", total=(40, 40), inbox=(20, 20, 15)) for n in (1, 0)])  # two days
     v = Vault(root)
     assert usage.total_budget(v) == 15 and usage.budgets(v) == ({"inbox": 12}, 40)  # F at its floor; H holds C at 40
 
@@ -640,10 +642,10 @@ def inflow_rows(a, b):
     return [row(stamp=f"{ago(n)}T12:00", queues=("0", "0", "0"), held=(0, 0, 0), **{k: (10, 10, 0) for k in PARTS}) for n in (a, b)]
 
 
-@pytest.mark.parametrize("now,none_at,due_at", [("2026-11-08T00:00", 24, 26), ("2026-11-08T12:00", 9, 11)])
+@pytest.mark.parametrize("now,none_at,due_at", [("2026-11-08T00:00", 29, 30), ("2026-11-08T12:00", 19, 20)])
 def test_a_quick_inflow_makes_a_sleep_due_sooner(root, monkeypatch, now, none_at, due_at):
-    write_log(root, "sleep.tsv", *inflow_rows(3, 1))  # 15 items a day: a full plan of 40 takes 2.7 days, the span is 1.33
-    monkeypatch.setenv("SB_TODAY", now)  # 12 and 24 hours after the last sleep: the threshold is 25 and 10
+    write_log(root, "sleep.tsv", *inflow_rows(3, 1))  # 10 items a day (inbox and verify): a full plan of 40 takes 4 days, the span is 2
+    monkeypatch.setenv("SB_TODAY", now)  # 12 and 24 hours after the last sleep: the threshold is 30 and 20
     v = Vault(root)
     assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": none_at}) is None
     assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": due_at}) == f"sleep due: {due_at} items waiting (inbox {due_at})"
@@ -657,9 +659,9 @@ def test_inflow_is_what_each_plan_found_beyond_what_the_sleep_before_left_per_da
     held = [(0, 0, 0), (0, 0, 0), (0, 5, 0)]
     write_log(root, "sleep.tsv", *[row(stamp=f"{ago(3 - i)}T12:00", queues=q, held=h, **{k: (10, s, 0) for k, s in zip(PARTS, z)})
                                    for i, (z, q, h) in enumerate(zip(sizes, queues, held))])
-    week = usage.week_parts(Vault(root))
-    assert [p["wait"] for p in week] == [30, 25, 20] and [p["after"] for p in week] == [10, 5, 0]
-    assert usage.inflow(week) == 15.0 and usage.inflow(week[:1]) == 0.0  # (25 - 10) + (20 - 5) over two days
+    week = usage.week_parts(Vault(root))  # inbox and verify only: upkeep counts pairs found anew by every plan
+    assert [p["wait"] for p in week] == [20, 20, 15] and [p["after"] for p in week] == [7, 4, 0]
+    assert usage.inflow(week) == 12.0 and usage.inflow(week[:1]) == 0.0  # the median of 20 - 7 and 15 - 4 a day
 
 
 def test_managed_is_f_or_what_the_sleeps_of_the_week_showed_a_sleep_gets_done(root):
@@ -702,43 +704,10 @@ def test_a_sleep_row_a_little_after_now_has_just_ended_and_one_far_ahead_is_a_wr
     assert usage.last_sleep_at(Vault(root)) == datetime(2026, 11, 8, 9, 0)  # 17:00 is six hours ahead: a wrong clock
 
 
-# ---- 11. shown: what the sleeper has shown it finishes ----------------------------------------------------------------
-
-def shown_of(root, c, *rows):
-    write_log(root, "sleep.tsv", *rows)
-    return usage.shown(Vault(root), c)
-
-
-def test_shown_is_c_while_no_plan_of_the_week_was_left_unfinished(root):
-    assert shown_of(root, 40) == 40
-    assert shown_of(root, 40, full(2, (10, 10, 10), (10, 10, 10)), full(1, (5, 5, 5), (5, 5, 5))) == 40
-    assert shown_of(root, 40, pk(1, "verify", 30, 5)) == 40  # a row of one part is no full plan
-
-
-def test_shown_is_the_largest_finished_plan_once_a_plan_was_left_unfinished(root):
-    rows = [full(3, (14, 14, 12), (4, 4, 4)), full(2, (4, 4, 4), (4, 4, 4)), full(1, (6, 6, 6), (6, 6, 6))]  # 12 of 40, 12, 18
-    assert shown_of(root, 40, *rows) == 18
-    assert shown_of(root, 10, *rows) == 10  # at most C
-
-
-def test_shown_is_c_when_no_plan_of_the_week_was_finished(root):
-    assert shown_of(root, 40, full(2, (14, 14, 12), (4, 4, 4)), full(1, (14, 14, 12), (2, 2, 2))) == 40
-
-
-def test_shown_grows_by_a_quarter_when_the_latest_plan_was_finished_while_work_waited(root):
-    assert shown_of(root, 40, full(2, (14, 14, 12), (4, 4, 4)), full(1, (4, 4, 4), (4, 4, 4), held=(0, 5, 0))) == 15  # 12 + 3
-    assert shown_of(root, 40, full(2, (4, 4, 4), (4, 4, 4)), full(1, (14, 14, 12), (4, 4, 4), held=(0, 5, 0))) == 12  # unfinished
-
-
-def test_shown_leaves_out_the_most_active_notes_of_a_plan(root):
-    hot = row(stamp=f"{ago(1)}T12:00", total=(25, 0), **{k: (40, 5, 0) for k in PARTS})  # 10 most active notes beyond the parts
-    assert shown_of(root, 40, full(2, (14, 14, 12), (4, 4, 4)), hot) == 15
-
-
 # ---- 11b. rooms of a plan -----------------------------------------------------------------------------------------
 
-def rooms(limits, c, k=None, **queue):
-    return usage.plan_parts(limits, c, {p: queue.get(p, 0) for p in PARTS}, k)
+def rooms(limits, c, **queue):
+    return usage.plan_parts(limits, c, {p: queue.get(p, 0) for p in PARTS})
 
 
 def test_a_limited_part_gets_at_most_its_limit_as_room_and_at_most_its_queue_the_total_is_c(root):
@@ -771,14 +740,6 @@ def test_the_plan_total_is_c_or_more_only_by_the_minimum_of_one_item_per_part(c,
 def test_limits_that_sum_beyond_c_are_cut_max_min_fair():
     room, total = rooms({"inbox": 10, "verify": 10, "upkeep": 10}, 20, inbox=30, verify=30, upkeep=30)
     assert room == {"inbox": 7, "verify": 7, "upkeep": 6} and total == 20
-
-
-def test_k_below_c_is_shared_fairly_and_what_c_holds_beyond_it_goes_to_verify():
-    assert rooms({}, 40, 15, inbox=60, verify=60, upkeep=60) == ({"inbox": 5, "verify": 30, "upkeep": 5}, 40)
-    # a short verify queue leaves room: inbox and upkeep take it as long as a sleep that gets 15 done still reaches verify
-    assert rooms({}, 40, 15, inbox=60, verify=8, upkeep=60) == ({"inbox": 7, "verify": 8, "upkeep": 7}, 40)
-    assert rooms({}, 40, 3, inbox=60, verify=8, upkeep=60) == ({"inbox": 1, "verify": 8, "upkeep": 1}, 40)  # none to spare
-    assert rooms({}, 10, 99, inbox=60, verify=60, upkeep=60) == ({"inbox": 4, "verify": 3, "upkeep": 3}, 10)  # k above C is C
 
 
 # ---- 12. fair: water filling -------------------------------------------------------------------------------------
@@ -983,12 +944,12 @@ def test_rooms_beyond_b_max_are_cut_and_the_plan_takes_b_max(tmp_path, monkeypat
     assert parts_line(out) == {"inbox": (7, 7, True), "verify": (7, 7, True), "upkeep": (6, 6, True)}
 
 
-def test_a_week_with_an_unfinished_plan_shows_less_and_the_rest_of_the_capacity_goes_to_verify(tmp_path):
-    rows = [full(3, (14, 14, 12), (4, 4, 4)), full(1, (6, 6, 6), (6, 6, 6))]  # 12 of 40 done, then 18 of 18: shown 18 of C = 40
+def test_a_week_with_an_unfinished_plan_shares_the_plan_fairly_and_gives_verify_no_more(tmp_path):
+    rows = [full(3, (14, 14, 12), (4, 4, 4)), full(1, (6, 6, 6), (6, 6, 6))]  # 12 of 40 done, then 18 of 18 (fixA review 4)
     root = world(tmp_path, inbox=60, verify=60, forget=60, log=rows)
     out = plan(root)
-    assert header(out)[:2] == (40, 40)
-    assert parts_line(out) == {"inbox": (6, 6, True), "verify": (28, 28, True), "upkeep": (6, 6, True)}
+    assert header(out)[:2] == (40, 40)  # one weak sleep does not shrink the plan
+    assert parts_line(out) == {"inbox": (14, 14, True), "verify": (13, 13, True), "upkeep": (13, 13, True)}
 
 
 def test_a_note_up_for_forgetting_is_not_verified_in_the_same_plan(tmp_path, monkeypatch):
@@ -1035,14 +996,16 @@ def test_upkeep_gives_a_pair_heavy_queue_its_pairs(tmp_path):
     assert listed_forget(out) == ["f00", "f01"] and listed_pairs(out) == [("e00a", "e00b"), ("e01a", "e01b")]
 
 
-def test_a_part_of_one_takes_one_pair_when_nothing_else_waits(tmp_path):
-    root = world(tmp_path, inbox=1, verify=1, pairs=2, log=limited(upkeep=1))
+def test_a_part_of_one_takes_one_pair_when_nothing_else_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "B0", 3)  # a plan of three: one item a part (no part limit can be 1: it lies halfway from below)
+    root = world(tmp_path, inbox=1, verify=1, pairs=2)
     out = plan(root)
     assert parts_line(out)["upkeep"][0] == 2 and listed_pairs(out) == [("e00a", "e00b")]  # a pair is one pair, not half
 
 
-def test_a_part_of_one_takes_a_candidate_when_only_candidates_wait(tmp_path):
-    root = world(tmp_path, inbox=1, verify=1, forget=3, log=limited(upkeep=1))
+def test_a_part_of_one_takes_a_candidate_when_only_candidates_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "B0", 3)
+    root = world(tmp_path, inbox=1, verify=1, forget=3)
     out = plan(root)
     assert parts_line(out)["upkeep"][0] == 1 and listed_forget(out) == ["f00"]
 
@@ -1089,17 +1052,19 @@ def test_verify_b_stops_at_the_longest_verify_list_a_sleep_finished(tmp_path):
     assert header(out)[:2] == (7, 40) and len(listed_hot(out)) == 2 and sizes(out) == {"inbox": 3, "verify": 2, "upkeep": 0}  # 4 - 2
 
 
-def test_verify_b_is_never_left_and_never_in_the_size_of_the_part(tmp_path):
+def test_the_most_active_notes_are_done_only_once_verified(tmp_path):
     root = world(tmp_path, inbox=3, verify=2, active=12)
     sb(root, "sleep", "begin")
     out = plan(root)
     assert len(listed_hot(out)) == 10
     for i in listed_lines(out):
         sb(root, "inbox", "resolve", i, "--drop")
-    sb(root, "sleep", "verified", *listed_verify(out))
+    sb(root, "sleep", "verified", *listed_verify(out), "--via", via(root, *listed_verify(out)))
     sb(root, "sleep", "done", "settled all but the ten most active")
     r = last_row(root)
-    assert r[8:11] == ["15", "0", "0"] and r[14:17] == ["40", "2", "0"]  # touched counts them, left never does
+    assert r[8:11] == ["15", "10", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["10", "10"]  # left until verified (fixA review 5)
+    p = usage.week_parts(Vault(root))[-1]
+    assert p["verify"] == (12, 2) and usage.total(r) == (5, 0)  # not done; the total learned from the other work, as before
 
 
 def test_the_header_shows_the_room_and_marks_the_shared_parts(tmp_path):
@@ -1169,7 +1134,7 @@ def test_checks_the_plan_deferred_come_back_and_nothing_starves(tmp_path, monkey
     sb(root, "sleep", "begin")
     first = listed_verify(plan(root))
     assert len(first) == 6
-    sb(root, "sleep", "verified", *first[:3])  # three of six left open
+    sb(root, "sleep", "verified", *first[:3], "--via", via(root, *first[:3]))  # three of six left open
     sb(root, "sleep", "done", "half")
     assert learn_now(root)[0] == {}  # 3 of 6 left: no larger plan got less done, no limit
     never = {f"v{i:02d}" for i in range(10)} - set(first)
@@ -1182,7 +1147,7 @@ def test_checks_the_plan_deferred_come_back_and_nothing_starves(tmp_path, monkey
             # the plan is C = 6 (H, the plan of 6 left half): the four never listed come first, two deferred checks follow
             assert never <= set(got) and len(got) == 6 and set(got) - never <= set(first[3:]), got
         seen |= set(got)
-        sb(root, "sleep", "verified", *got)
+        sb(root, "sleep", "verified", *got, "--via", via(root, *got))
         sb(root, "sleep", "done", "verified what it listed")
         if sleep.backlog(Vault(root), TODAY)["verify"] == 0:
             break
@@ -1223,9 +1188,9 @@ def test_the_row_has_26_fields_budget_size_left_per_part_the_queues_after_the_sl
     out = plan(root)
     assert parts_line(out) == {"inbox": (3, 3, True), "verify": (4, 4, True), "upkeep": (2, 2, True)}
     session(root, ["inbox", "resolve", "000000", "--drop"], ["inbox", "resolve", "000001", "--drop"],
-            ["sleep", "verified", "v00", "v01", "v02"], ["archive", "f00", "--why", "faded"])
+            ["sleep", "verified", "v00", "v01", "v02", "--via", via(root, "v00", "v01", "v02")], ["archive", "f00", "--why", "faded"])
     r = last_row(root)
-    assert len(r) == usage.SLEEP_FIELDS == 26 and usage.HELD_COL == 23
+    assert len(r) == usage.SLEEP_FIELDS == 28 and usage.HELD_COL == 23 and usage.HOT_COL == 26 and r[26:28] == ["0", "0"]
     assert lone(root) == {"total": ["9", "3", "0"], "inbox": ["12", "3", "1"], "verify": ["12", "4", "1"],
                           "upkeep": ["12", "2", "1"], "queues": ["1", "1", "1"]}
     assert r[23:26] == ["0", "0", "0"]  # every queue fitted in its room: nothing was held
@@ -1239,7 +1204,7 @@ def test_the_queues_are_counted_after_the_snapshot_a_checked_changed_note_is_gon
     for s in ("u0", "u1"):  # edited since the check: changed
         p = root / "notes" / "p" / f"{s}.md"
         p.write_text(p.read_text(encoding="utf-8") + "\nA new sentence.\n", encoding="utf-8")
-    out = session(root, ["sleep", "verified", "u0"])
+    out = session(root, ["sleep", "verified", "u0", "--via", via(root, "u0")])
     assert listed_verify(out) == ["u0", "u1"]
     t = lone(root)
     assert t["verify"] == ["40", "2", "1"] and t["queues"] == ["0", "1", "0"]  # u0 no longer waits
@@ -1255,7 +1220,7 @@ def test_a_note_verified_and_edited_afterwards_still_waits_in_the_queue(tmp_path
         p.write_text(p.read_text(encoding="utf-8") + "\nA new sentence.\n", encoding="utf-8")
     sb(root, "sleep", "begin")
     plan(root)
-    assert sb(root, "sleep", "verified", "u0")[0] == 0
+    assert sb(root, "sleep", "verified", "u0", "--via", via(root, "u0"))[0] == 0
     p = root / "notes" / "p" / "u0.md"
     p.write_text(p.read_text(encoding="utf-8") + "\nEdited after the check.\n", encoding="utf-8")
     sb(root, "sleep", "done", "u0 edited after its check")
@@ -1295,10 +1260,10 @@ def test_verify_left_is_a_note_not_verified_not_parked_and_not_checked(tmp_path)
     sb(root, "sleep", "begin")
     listed = listed_verify(plan(root))
     assert listed == [f"v{i:02d}" for i in range(6)]
-    assert sb(root, "sleep", "verified", "v00")[0] == 0
+    assert sb(root, "sleep", "verified", "v00", "--via", via(root, "v00"))[0] == 0
     assert sb(root, "sleep", "unverifiable", "v01", "nothing to check it against")[0] == 0
     assert sb(root, "rename", "v03", "v03-new")[0] == 0
-    assert sb(root, "sleep", "verified", "v03-new")[0] == 0  # verified under the new name
+    assert sb(root, "sleep", "verified", "v03-new", "--via", via(root, "v03-new"))[0] == 0  # verified under the new name
     assert sb(root, "rename", "v04", "v04-new")[0] == 0  # renamed, still open
     sb(root, "sleep", "done", "mixed")
     t = lone(root)
@@ -1322,7 +1287,7 @@ def test_upkeep_left_forget_is_a_candidate_that_is_still_one(tmp_path):
     sb(root, "sleep", "begin")
     assert listed_forget(plan(root)) == [f"f{i:02d}" for i in range(4)]
     sb(root, "archive", "f00", "--why", "faded")
-    sb(root, "sleep", "veto", "f01", "still the reference")
+    sb(root, "sleep", "veto", "f01", "alpha2x beta2x is still the reference")
     sb(root, "rename", "f03", "f03-new")  # renamed and still a candidate
     sb(root, "sleep", "done", "two of four")
     t = lone(root)
@@ -1391,7 +1356,7 @@ def test_an_edit_settles_a_pair_only_for_a_note_that_is_not_on_this_plans_verify
     elif how == "edit-other":
         sim.edit_note(root, "notes/p/e00b.md", "Merged text.", TODAY.isoformat())
     else:
-        assert sb(root, "sleep", "verified", "e00a")[0] == 0
+        assert sb(root, "sleep", "verified", "e00a", "--via", via(root, "e00a"))[0] == 0
     sb(root, "sleep", "done", how)
     assert lone(root)["upkeep"] == ["40", "2", str(left_)], how
 
@@ -1466,7 +1431,7 @@ def test_a_second_plan_in_the_same_sleep_changes_neither_the_part_budgets_nor_th
     before = {k: sleep.remembered(v, k) for k in ("parts", "work", "size")}
     for i in listed_lines(first):
         sb(root, "inbox", "resolve", i, "--drop")
-    sb(root, "sleep", "verified", *listed_verify(first)[:2])
+    sb(root, "sleep", "verified", *listed_verify(first)[:2], "--via", via(root, *listed_verify(first)[:2]))
     second = plan(root)  # a smaller plan: the rest of the work
     assert parts_line(second) != parts_line(first) or header(second) != header(first)
     assert {k: sleep.remembered(v, k) for k in ("parts", "work", "size")} == before
@@ -1486,11 +1451,11 @@ def test_a_sleep_without_a_plan_writes_no_part_columns(tmp_path):
     assert learn_now(root) == ({}, 40)
 
 
-def test_a_sleep_with_a_plan_writes_all_26_fields_even_for_parts_without_work(tmp_path):
+def test_a_sleep_with_a_plan_writes_all_28_fields_even_for_parts_without_work(tmp_path):
     root = world(tmp_path, inbox=2)
     session(root, ["inbox", "resolve", "000000", "--drop"], ["inbox", "resolve", "000001", "--drop"])
     r = last_row(root)
-    assert len(r) == 26 and r[23:26] == ["0", "0", "0"]
+    assert len(r) == 28 and r[23:26] == ["0", "0", "0"]
 
 
 # ---- 27. cut condense pairs --------------------------------------------------------------------------------------
@@ -1672,13 +1637,13 @@ def test_stats_shows_the_capacity_and_the_limits(tmp_path):
     write_log(root, "sleep.tsv", *limited(inbox=12, verify=6))
     assert stats_line(root) == ("40", "inbox at most 12, verify at most 6")
     write_log(root, "sleep.tsv", *limited(inbox=12, verify=6, upkeep=5))
-    assert stats_line(root) == ("40", "inbox at most 12, verify at most 6, upkeep at most 5")  # C is the total, not the sum
+    assert stats_line(root) == ("40", "inbox at most 12, verify at most 6, upkeep at most 5")  # the plan size, not the sum
     write_log(root, "sleep.tsv", old(40, 20))
-    assert stats_line(root) == ("40", "no part limited")  # F fell to 20, but the plan of 40 left half: C = H = 40
+    assert stats_line(root) == ("40", "no part limited")  # F fell to 20, but one plan left half does not shrink the plan
     write_log(root, "sleep.tsv", old(40, 0), old(20, 0))
-    assert stats_line(root) == ("50", "no part limited")  # finished plans: F = 50 after the first, the second (20 < 50) says nothing
+    assert stats_line(root) == ("50", "no part limited")  # finished at 40: the plan probes 50; the second (20 < 50) says nothing
     write_log(root, "sleep.tsv", row(total=(40, 20), inbox=(24, 24, 18)))
-    assert stats_line(root) == ("40", "inbox at most 15")  # 6 of 24 done, alone: the probe goes halfway down; F fell to 20, H = 40
+    assert stats_line(root) == ("40", "no part limited")  # 6 of 24 done, one weak sleep: no limit (fixA review 7)
 
 
 def test_sleep_is_due_at_the_total_not_at_the_sum_of_the_parts(tmp_path):
@@ -1867,7 +1832,7 @@ def test_a_note_created_during_a_sleep_does_not_make_the_verify_part_larger(tmp_
     got = listed_verify(out)
     assert len(got) == 3 and parts_line(out)["verify"][0] == 3
     mkn(root, "midsleep", 99, created="2026-11-08", updated="2026-11-08")
-    assert sb(root, "sleep", "verified", *got)[0] == 0
+    assert sb(root, "sleep", "verified", *got, "--via", via(root, *got))[0] == 0
     assert sb(root, "sleep", "done", "three checked, one note made meanwhile")[0] == 0
     r = last_row(root)
     assert r[23:26] == ["0", "1", "0"] and r[20:23][1] == "2"  # queue after: the unlisted one and the new one
@@ -1900,7 +1865,7 @@ def test_held_is_per_part_what_waited_and_found_no_room_with_a_pair_counted_twic
     assert len(listed_forget(out)) + 2 * len(listed_pairs(out)) == 4  # upkeep took its room: 2 candidates and a pair
     assert sb(root, "sleep", "done", "nothing done")[0] == 0
     r = last_row(root)
-    assert len(r) == 26 and r[23:26] == ["7", "5", "7"]  # 10 - 3 lines, 7 - 2 notes, 5 + 2 * 3 = 11 upkeep items less 4
+    assert len(r) == 28 and r[23:26] == ["7", "5", "7"]  # 10 - 3 lines, 7 - 2 notes, 5 + 2 * 3 = 11 upkeep items less 4
     assert r[11:20] == ["3", "3", "3", "2", "2", "2", "4", "4", "4"]  # the limits; nothing done: all left
     assert usage.week_parts(Vault(root))[-1]["held"] == 19
 
@@ -1919,7 +1884,7 @@ def test_a_plan_where_everything_fits_holds_nothing_and_a_second_plan_does_not_c
     root = world(tmp_path, inbox=4, verify=4, forget=2)
     sb(root, "sleep", "begin")
     first = plan(root)
-    sb(root, "sleep", "verified", *listed_verify(first)[:2])
+    sb(root, "sleep", "verified", *listed_verify(first)[:2], "--via", via(root, *listed_verify(first)[:2]))
     plan(root)  # a second plan only shows what is left
     assert sb(root, "sleep", "done", "after two plans")[0] == 0
     assert last_row(root)[23:26] == ["0", "0", "0"]

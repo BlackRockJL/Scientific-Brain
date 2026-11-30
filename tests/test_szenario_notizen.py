@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, write_log, via
 from sim import Sleeper
 
 from scientific_brain import inbox, usage
@@ -351,7 +351,7 @@ def test_a_note_lives_from_new_to_restore_with_links_use_and_check_intact(tmp_pa
     assert {START, START + timedelta(days=1), START + timedelta(days=2)} <= days, f"use of the renamed note: {sorted(days)}"
     sim.run(v, "sleep", "begin")
     sim.run(v, "sleep", "plan")
-    sim.run(v, "sleep", "verified", "rate-law-fit")
+    sim.run(v, "sleep", "verified", "rate-law-fit", "--via", sim.via(v, "rate-law-fit"))
     sim.run(v, "sleep", "done", "verified the rate")
     assert verify_queue(v) == 0
     at(monkeypatch, START + timedelta(days=3))
@@ -534,17 +534,18 @@ def test_archive_and_restore_never_overwrite_a_note_with_the_same_slug(tmp_path)
 
 def test_a_failed_write_while_verifying_can_be_repeated_and_loses_no_verification(tmp_path, monkeypatch):
     """Marking three notes verified fails at the second: nothing broken or left over, the same command later marks all three."""
-    v, slugs, rng, vocab = calm_vault(tmp_path, n=3)
+    v, slugs, rng, vocab = calm_vault(tmp_path, n=4)
+    slugs, other = slugs[:3], slugs[3]  # the fourth stays checked: the neighbour named by --via
     for s in slugs:
         sim.edit_note(v, sim.notes_dir(v)[s], "Changed after the check.", "2026-11-02")
     sim.run(v, "sleep", "begin")
     sim.run(v, "sleep", "plan")
     with monkeypatch.context() as m:
         fsync_fails_at(m, 2)
-        code, _, err = sb(v, "sleep", "verified", *slugs)
+        code, _, err = sb(v, "sleep", "verified", *slugs, "--via", other)
     assert code == 2 and "Traceback" not in err and not temps(v), (code, err, temps(v))
     assert " 0 errors" in sim.run(v, "check")
-    sim.run(v, "sleep", "verified", *slugs)
+    sim.run(v, "sleep", "verified", *slugs, "--via", other)
     sim.run(v, "sleep", "done", "after the retry")
     assert verify_queue(v) == 0, f"unchecked after the retry: {verify_queue(v)}"
 
@@ -566,7 +567,7 @@ def test_a_note_deleted_from_outside_does_not_stop_sb_and_check_names_the_dangli
     out = sim.run(v, "check", ok=(0, 1))
     assert slugs[0] in out, f"check does not name the deleted note a link points to:\n{out}"
     code, _, err = sb(v, "show", slugs[0])
-    code2, _, err2 = sb(v, "sleep", "verified", slugs[4])
+    code2, _, err2 = sb(v, "sleep", "verified", slugs[4], "--via", via(v, slugs[4]))
     assert code == 2 and code2 == 2 and "Traceback" not in err + err2
     sim.run(v, "sleep", "done", "after a deletion")
     sim.run(v, "hook", "session-start")
@@ -673,7 +674,7 @@ def test_use_of_the_main_session_counts_during_a_sleep_and_the_sleepers_own_work
     sim.run(v, "show", free[1])
     sim.edit_note(v, sim.notes_dir(v)[free[2]], "Hand edit during the sleep.", "2026-11-02")
     sim.run(v, "stats")
-    sim.run(v, "sleep", "verified", slugs[3])
+    sim.run(v, "sleep", "verified", slugs[3], "--via", sim.via(v, slugs[3]))
     sim.run(v, "sleep", "done", "slept")
     got = {s: START in use_days(v).get(s, ()) for s in [*free, slugs[3]]}
     assert all(got[s] for s in free), f"use of the main session lost: {got}"

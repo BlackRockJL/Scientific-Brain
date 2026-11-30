@@ -19,7 +19,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, make_vault, sb
+from helpers import add_note, init_vault, make_vault, sb, via
 
 from scientific_brain.schema import TYPES
 
@@ -401,7 +401,7 @@ def test_forgetting_clock_runs_on_real_recall_show_veto_link_and_restore(tmp_pat
 
     assert sb(v, "archive", "note-f", "--why", "faded")[0] == 0
     clock(monkeypatch, 95)
-    assert sb(v, "sleep", "veto", "note-e", "still needed for the sweep")[0] == 0  # a veto counts as a review
+    assert sb(v, "sleep", "veto", "note-e", "the elder topic is still needed for the sweep")[0] == 0  # a veto counts as a review
     assert forget_list(v) == {"note-d"}
 
     clock(monkeypatch, 150)
@@ -524,7 +524,7 @@ def test_hook_in_a_sleep_logs_the_edit_as_sleep_use_and_gives_it_back_at_done(tm
     assert edit_hook(monkeypatch, v, late) == (0, "", "")
     mine = [r for r in usage_rows(v) if r[3] == "late-note"]
     assert mine and all(r[1] == "sleep" for r in mine)  # during a sleep the edit is booked to the sleep, not to the work
-    assert sb(v, "sleep", "verified", "planned-one")[0] == 0
+    assert sb(v, "sleep", "verified", "planned-one", "--via", via(v, "planned-one"))[0] == 0
     code, out, err = sb(v, "sleep", "done", "hook in a sleep")
     assert code == 0, err
     back = [r for r in usage_rows(v) if r[3] == "late-note" and r[1] == "sync" and r[2] == "edit"]
@@ -560,7 +560,7 @@ def dash_vault(tmp_path, monkeypatch):
 DASH_CASES = {
     "capture": lambda v: (("capture", "-minus"), lambda: "-minus" in sb(v, "inbox")[1]),
     "capture-number": lambda v: (("capture", "-1e-8"), lambda: "-1e-8" in sb(v, "inbox")[1]),
-    "veto": lambda v: (("sleep", "veto", "keeper", "-bad"), lambda: "\tkeeper\t-bad" in (v / ".sb" / "vetoes.tsv").read_text(encoding="utf-8")),
+    "veto": lambda v: (("sleep", "veto", "keeper", "-bad keeper"), lambda: "\tkeeper\t-bad" in (v / ".sb" / "vetoes.tsv").read_text(encoding="utf-8")),
     "unrelated": lambda v: (("sleep", "unrelated", "keeper", "partner", "-bad"),
                             lambda: "-bad" in (v / ".sb" / "unrelated.tsv").read_text(encoding="utf-8")),
     "new-why": lambda v: (("new", "concept", "fresh-one", "-p", "heat", "--why", "-bad"), lambda: (v / "notes/heat/fresh-one.md").is_file()),
@@ -581,7 +581,7 @@ def test_dash_texts_work_behind_double_dash_or_joined_to_the_option(tmp_path, mo
     v = dash_vault(tmp_path, monkeypatch)
     assert run(v, "capture", "--", "-minus")[0] == 0 and "-minus" in sb(v, "inbox")[1]
     assert run(v, "capture", "-1e-8 diverges")[0] == 0 and "-1e-8 diverges" in sb(v, "inbox")[1]  # a space makes it text
-    assert run(v, "sleep", "veto", "keeper", "--", "-bad")[0] == 0
+    assert run(v, "sleep", "veto", "keeper", "--", "-bad keeper")[0] == 0
     assert run(v, "sleep", "unrelated", "keeper", "partner", "--", "-bad")[0] == 0
     assert run(v, "new", "concept", "fresh-one", "-p", "heat", "--why=-bad")[0] == 0
     assert run(v, "archive", "keeper", "--why", "wrong", "--reason=-bad")[0] == 0

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, via, write_log  # via: for the tests that use sim.via
 
 from scientific_brain import inbox, usage
 from scientific_brain.sleep import backlog, checked, load as load_notes, parked, snapshot
@@ -109,6 +109,21 @@ def notes_dir(v) -> dict:
 
 def archived(v) -> set:
     return {rel.rsplit("/", 1)[1][:-3] for rel in Vault(Path(v)).scan("archive")}
+
+
+def verified(v, slugs):
+    """`sb sleep verified` in batches of 40, each naming a note outside the batch as the neighbour checked against;
+    in a vault of the batch alone one note of it, and for a lone note its first source."""
+    for k in range(0, len(slugs), 40):
+        part = slugs[k:k + 40]
+        others = [p.stem for p in sorted((Path(v) / "notes").rglob("*.md")) if p.stem not in part]
+        if others:
+            run(v, "sleep", "verified", *part, "--via", others[0])
+        elif len(part) > 1:
+            run(v, "sleep", "verified", *part[1:], "--via", part[0])
+            run(v, "sleep", "verified", part[0], "--via", part[1])
+        else:
+            run(v, "sleep", "verified", part[0], "--via", Vault(Path(v)).read(notes_dir(v)[part[0]]).get("sources")[0])
 
 
 def title_words(v, slug, rel=None) -> list:
@@ -325,7 +340,7 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
         if s not in live:
             continue
         if veto_every and i % veto_every == veto_every - 1:
-            run(v, "sleep", "veto", s, "needed for the next measurement")
+            run(v, "sleep", "veto", s, f"{' '.join(title_words(v, s))} is needed for the next measurement")
             res["vetoed"] += 1
             res["vetoed_slugs"].append(s)
         else:
@@ -348,8 +363,7 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
             res["parked"] += 1
         else:
             ok.append(s)
-    for k in range(0, len(ok), 40):
-        run(v, "sleep", "verified", *ok[k:k + 40])
+    verified(v, ok)
     res["verified"], res["verified_slugs"] = len(ok), ok
 
     # 5. dream
@@ -622,7 +636,7 @@ class Life:
                 spend()
                 if s in live:
                     if k % 7 == 6:
-                        run(v, "sleep", "veto", s, "needed for the next measurement")
+                        run(v, "sleep", "veto", s, f"{' '.join(title_words(v, s))} is needed for the next measurement")
                     else:
                         run(v, "archive", s, "--why", "faded")
                 did["forget"] += 1
@@ -647,8 +661,7 @@ class Life:
             did["verify"] = len(ok)
             marked = ok + (hot if room() and not gave_up and not blocked else [])  # the most active notes (verify b) go along when verify has time
             overlapping()
-            for k in range(0, len(marked), 40):
-                run(v, "sleep", "verified", *marked[k:k + 40])
+            verified(v, marked)
         else:
             overlapping()
         open_n = planned - len(marked) - rec["parked"]

@@ -3,7 +3,7 @@ import re
 from datetime import date
 
 import pytest
-from helpers import add_note, make_vault, sb
+from helpers import add_note, make_vault, sb, via
 
 TODAY = date(2026, 11, 8)
 
@@ -54,7 +54,7 @@ def test_review_and_stats_agree_through_import_edit_sleep_and_parking(tmp_path):
     # a sleep verifies it: both reports drop it, and it leaves "never verified"
     assert sb(v, "sleep", "begin")[0] == 0
     assert "imported-03" in sb(v, "sleep", "plan")[1]
-    assert sb(v, "sleep", "verified", "imported-03")[0] == 0
+    assert sb(v, "sleep", "verified", "imported-03", "--via", via(v, "imported-03"))[0] == 0
     assert sb(v, "sleep", "done", "checked the edit")[0] == 0
     waiting, parked, never2, _ = upkeep(v)
     assert waiting == stats_verify(v) == 0 and never2 == never - 1

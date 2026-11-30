@@ -16,18 +16,30 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
    `--why superseded --superseded-by <kept> --fix-links`; or, for two parts of one topic, link them in both notes
    under `## Links` with a half-sentence why; or sharpen both titles and cues so they differ. If they still read
    alike but are distinct, `sb sleep unrelated <a> <b> "reason"`; the pair then rests before it can return.
-4. **Forget.** Archive each candidate with `--why faded`. Keep a note only if it will clearly be needed;
-   then `sb sleep veto <slug> "one sentence"`.
+4. **Forget.** Archive each candidate with `--why faded`. Keep a note only if its content still holds and will
+   clearly be needed; then `sb sleep veto <slug> "one sentence"` that says, for this note, why what it states still
+   holds. That other notes link to it, that a main note refers to it or that it belongs to a chain or a paper is no
+   reason: it is true of every part note split off. sb refuses a reason that names nothing of the note's title or cue,
+   and one already given for another note. A part note whose main note marks its content as outdated (overtaken,
+   refuted, superseded) is archived (`--why superseded --superseded-by <main>`, or `--why wrong`); only if it must stay
+   as history, put a line at its top that says it is outdated and where the current state is, then veto.
 5. **Verify.** For each listed note: recompute its numbers from the files in `sources:`, compare it with
    the listed neighbours, fix what is wrong, archive what is wrong beyond repair (`--why wrong --reason "<one sentence>"`), archive
-   answered questions with the answering note as successor. Mark with `sb sleep verified` only notes you
-   actually checked against a source or the neighbours; that a note came from an inbox line, or from this
-   sleep, is no check. A note that neither a source nor its neighbours can check goes to
-   `sb sleep unverifiable <slug> "reason"` (refused while a source file exists); it returns when changed or after
-   its rest. The plan holds what a sleep gets done: work every listed note. One you truly lack time for stays
-   open and comes first in a later plan. Verify comes before the dream, and the dream follows the listed notes,
-   not an empty verify queue.
-   If a numeric check needs more judgement than you can give, start one stronger subagent for it.
+   answered questions with the answering note as successor. Mark a note verified only after you compared what it
+   states with a named source (an entry of its `sources:`) or a neighbour note, and name that one:
+   `sb sleep verified <slug> --via <source or neighbour>` (a source file not yet in `sources:` goes there first).
+   That a note came from an inbox line, or from this sleep, or that you remember it, is no check. A note that neither
+   a source nor its neighbours can check goes to `sb sleep unverifiable <slug> "reason"` (refused while a source file
+   exists); never mark it verified. Fewer notes checked well beat many checked in passing: what you cannot check
+   properly is parked, not verified. sb takes `verified` and `unverifiable` only for notes a plan of this sleep
+   listed; a later `sb sleep plan` lists notes created or changed meanwhile. The plan holds what a sleep gets done:
+   work every listed note. The dream starts when each listed note is verified, parked or archived. If sb refuses
+   one, do what its message says (check it against the named source, plan again); a refusal is no reason to skip
+   to the dream. Name in your reply what stayed open.
+   If a numeric check needs more judgement than you can give and the Agent tool is available, hand that one note to
+   a single subagent with `model: opus`: give it the note's file path and the paths in `sources:`, tell it to read
+   files only, to run no `sb` command (`sb show` and `sb recall` count as use) and to report what is wrong with the
+   note. You apply the fix and mark the note. Without the Agent tool, check it yourself as far as the sources allow.
 6. **Dream.** For each listed pair read both notes. Link them when they meet in substance: one names, uses,
    implements, corrects, measures or contradicts what the other states, or both share a mechanism, quantity
    or method. Add the link in both notes under `## Links` with a half-sentence why. If the connection is real
@@ -38,4 +50,4 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
 7. `sb check` must pass. Then `sb sleep done "<one-sentence summary>"`.
 
 Budget: only what the plan lists. Never delete files, never rewrite `.sb/*.tsv`, never write outside the
-vault. Reply with one line: what changed (promoted, merged, archived, fixed, vetoed, linked) and anything deferred.
+vault. Reply with one line: what changed (promoted, merged, archived, fixed, vetoed, linked) and what stayed undone.

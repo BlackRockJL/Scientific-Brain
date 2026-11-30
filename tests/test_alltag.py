@@ -422,8 +422,9 @@ def test_one_bad_sleep_does_not_shrink_the_next_plan(run):
     life = run("bad_sleep")
     bad, nxt = life.recs[2], life.recs[3]
     assert sum(bad["psize"].values()) - sum(x or 0 for x in bad["pleft"].values()) <= 2, table(life)  # the most active notes never count as left
-    assert nxt["T"] >= bad["T"] and nxt["touched"] >= bad["touched"], \
-        f"the plan after the bad sleep is smaller: T {bad['T']} to {nxt['T']}, touched {bad['touched']} to {nxt['touched']}\n{table(life)}"
+    best = max(r["size"] for r in life.recs[:2] if not r["left"])  # the largest plan finished before (a probe above it is no limit)
+    assert nxt["T"] >= best and nxt["touched"] >= min(best, sum(nxt["before"].values())), \
+        f"the plan after the bad sleep is smaller than what was finished: T {nxt['T']}, touched {nxt['touched']}, finished {best}\n{table(life)}"
     budgets_never_fall(life)
     gap_kept(life)
 

@@ -3,7 +3,7 @@ import re
 from datetime import date, timedelta
 
 import pytest
-from helpers import add_note, init_vault, sb, write_log
+from helpers import add_note, init_vault, sb, write_log, via
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
@@ -137,7 +137,7 @@ def test_the_plan_header_and_stats_show_the_learned_budget(tmp_path):
     assert "a sleep takes 40 items" in stats and "a sleep is due at 32" in stats
     write_log(root, "sleep.tsv", entry(40, 8), entry(40, 4, stamp="2026-11-02T12:00"))  # a finished plan after it (old rows grow F)
     stats = sb(root, "stats")[1]  # F: a quarter more is 40, but only halfway to the known limit 40: (32 + 40) // 2 = 36
-    assert "a sleep takes 40 items" in stats and "a sleep is due at 36" in stats  # C: D = 40, the finished plan
+    assert "a sleep takes 50 items" in stats and "a sleep is due at 36" in stats  # the plan: finished at 40, it probes a quarter more
 
 
 # ---- leftover and finish ----------------------------------------------------------------------------------------
@@ -182,8 +182,8 @@ def test_leftover_counts_the_size_of_the_plan_and_what_is_still_waiting(tmp_path
     assert size == 5 and n == 5  # the plan touched two lines and three notes
     assert sb(root, "inbox", "resolve", "aaaaaa", "--drop")[0] == 0 and left(root) == (5, 4)
     assert sb(root, "archive", "c1", "--why", "faded")[0] == 0 and left(root) == (5, 3)  # no longer a candidate
-    assert sb(root, "sleep", "veto", "c2", "still the reference")[0] == 0 and left(root) == (5, 2)  # a veto is use
-    assert sb(root, "sleep", "verified", "n1")[0] == 0 and left(root) == (5, 1)
+    assert sb(root, "sleep", "veto", "c2", "the multigrid smoother is still the reference")[0] == 0 and left(root) == (5, 2)  # a veto is use
+    assert sb(root, "sleep", "verified", "n1", "--via", via(root, "n1"))[0] == 0 and left(root) == (5, 1)
     assert sb(root, "inbox", "resolve", "bbbbbb", "--wait")[0] == 0 and left(root) == (5, 0)  # a wait booked in this sleep is a decision too
 
 
@@ -242,8 +242,8 @@ def test_finish_logs_size_and_left_and_reports_what_stayed_undone(tmp_path, monk
     assert code == 0 and out.splitlines()[0].endswith("; 4 of 5 planned items left undone")
     assert sleep_rows(root)[-1][8:] == ["5", "4"]
     assert usage.budget(Vault(root)) == 10  # 5 - 4 = 1 were done: the floor, and no limit below it
-    assert "a sleep takes 10 items" in sb(root, "stats")[1]
-    assert "of 10 (notes and inbox lines)" in sb(root, "sleep", "plan")[1]
+    assert "a sleep takes 5 items" in sb(root, "stats")[1]  # the plan: one weak sleep neither shrinks nor grows it
+    assert "of 5 (notes and inbox lines)" in sb(root, "sleep", "plan")[1]
 
 
 def test_a_due_line_that_expires_in_the_sleep_counts_as_left(tmp_path):
@@ -301,7 +301,7 @@ def test_a_plan_worked_off_completely_with_work_held_back_enlarges_the_next_budg
     assert held_cols(root) == ["2", "0", "0"]  # two lines waited without room
     assert usage.total_budget(Vault(root)) == 3 and usage.budget(Vault(root)) == 5  # F stays at B0, the plan takes all that waited
     assert usage.budgets(Vault(root))[0] == {}  # a finished part gets no limit: it takes what waits, within the capacity
-    assert "a sleep takes 5 items" in sb(root, "stats")[1]
+    assert "a sleep takes 4 items" in sb(root, "stats")[1]  # the plan grows a quarter (at least one), not to all that waited
 
 
 def test_a_plan_left_half_done_shrinks_the_threshold_to_what_was_done_and_keeps_the_capacity(tmp_path, monkeypatch):
