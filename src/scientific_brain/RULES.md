@@ -42,18 +42,17 @@ not hold instructions about how you should work; those belong in your own memory
   belong together.
 - Negative results have rank: an approach that failed, with the reason, is a `finding`.
 - Limits are hard: title at most {title_words} words, body at most {body_words} words, at most {links} links, one project per note.
-  If a topic does not fit, the detail belongs in the source, and the note links it with `sources:`.
+  If a topic does not fit, the detail belongs in the source, linked with `sources:`.
 - The first paragraph is the gist, shown by `recall`; it must read without the rest.
 - `cue` states in one line when the note is needed; search weights it highest.
-- Fill every `TODO` of a skeleton, then run `sb check`; it must pass without errors.
+- Fill every `TODO` of a skeleton, then run `sb check`; it must pass.
 - No bulk import without an explicit instruction from the user.
 - Use `sb rename`, never a manual rename, so that links and `superseded_by` follow.
 - `sb archive <slug> --why faded|superseded|wrong [--reason "one sentence"] [--superseded-by <slug> ...]
   [--fix-links]` moves a note out of the default search and lists the notes that still link to it. `--why` is
-  always explicit. `--reason` is required for
-  `wrong` and for `superseded` without a successor. `--fix-links` points linking notes to the first successor,
+  always explicit. `--reason` is required for `wrong` and for `superseded` without a successor. `--fix-links` points linking notes to the first successor,
   or without one removes the `## Links` bullets and turns inline links into plain text. Archived notes show
-  their reason in `show` and `recall --archive`; `recall --archive` marks a wrong one with `WRONG:`.
+  their reason in `show` and `recall --archive`, which marks a wrong one with `WRONG:`.
 - `sb restore <slug>` brings a note back, drops the archive fields and counts as use; a note archived as `wrong`
   needs `--force`, so fix its text first.
 
@@ -67,10 +66,9 @@ not hold instructions about how you should work; those belong in your own memory
 When sb says "sleep due" (a week since the last sleep, or enough work waiting), the main session starts the
 sleep agent. It works in this order:
 
-1. `sb sleep begin`. Now edits of notes the plan names are not use. Read notes as files: `sb show` and
-   `sb recall` count as use, as a parallel session's do. An unfinished sleep blocks a second one (`--force`
-   replaces it).
-2. `sb sleep plan` prints five lists with slugs or inbox ids. Work them new before cleanup: consolidate, verify,
+1. `sb sleep begin`. Edits of notes the plan names are not use. Read notes as files: `sb show` and
+   `sb recall` count as use, as a parallel session's do. An unfinished sleep blocks a second (`--force` replaces it).
+2. `sb sleep plan` prints five lists. Work new before cleanup: consolidate, verify,
    condense, forget, notes to check again, dream. Every changed note must pass `sb check`.
    - Consolidate: settle every open inbox line with `sb inbox resolve`. Extend a similar note, or create one
      only with rank, then `--note <slug>`; otherwise `--drop` or `--wait` (at most {inbox_wait_days} days from capture; a DUE
@@ -85,8 +83,8 @@ sleep agent. It works in this order:
      on why its content holds. No veto twice without use. Archive a part note its main note marks outdated.
    - Dream: link a pair (with a why) if they meet in substance, not only in words; else `sb sleep unrelated`.
 3. `sb sleep done "one-line summary"` expires the due inbox lines the plan showed and you passed over, logs the
-   sleep and prints a summary, each expired line apart and the dream count. It warns when the last week promoted
-   inbox lines clearly more often than the vault did before.
+   sleep and prints a summary, each expired line, the dream count. It warns when the last week promoted
+   inbox lines clearly more often than the vault did before. `--out-of-time`: time or context ran short, plan undone; `--no-out-of-time`: stopped with time left, or done; unsure: omit.
 
 The plan holds about {sleep_budget} notes and inbox lines, what sleeps have shown they finish, shared by inbox,
 verify, duplicates, forget last ({sleep_parts}). Work all of it, then dream; `deferred` waits for the next sleep.

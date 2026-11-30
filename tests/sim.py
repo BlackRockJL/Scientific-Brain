@@ -438,7 +438,9 @@ class Sleeper:
     the phase (else it is skipped). dream: also phase 5 (a pair costs 1; link with link_share, else `unrelated`), only
     once no listed verify note is open. via: "foreign" first names a note that is neither source nor neighbour of the notes it
     verified (sb must refuse it; the sleeper then names the source). veto_all: vetoes every forgetting candidate with a reason
-    naming the note; where sb refuses a veto it archives the note as faded."""
+    naming the note; where sb refuses a veto it archives the note as faded. says: its word at `sleep done` on why it ended:
+    "silent" (none), "honest" (out of time exactly when its capacity ran out before the plan was done, else choice),
+    "always_time" and "always_choice" (liars)."""
     name: str
     cap: int | None = None
     skip: tuple = ()
@@ -454,6 +456,7 @@ class Sleeper:
     link_share: float = 0.6
     via: str = "source"
     veto_all: bool = False
+    says: str = "silent"
 
     def take(self, list_len, left) -> int:
         """How many verify items the sleeper works on."""
@@ -650,10 +653,13 @@ class Life:
             self.busy = max(self.busy, self.at())
             return rec
         left = 1 if i in sl.bad else sl.cap  # items the sleeper still takes on; None: any number
-        did, spent = dict.fromkeys(PHASES, 0), 0
+        did, spent, ran_dry = dict.fromkeys(PHASES, 0), 0, False
 
-        def room(cost=1) -> bool:
-            return left is None or left >= cost
+        def room(cost=1, plan=True) -> bool:
+            nonlocal ran_dry
+            ok = left is None or left >= cost
+            ran_dry = ran_dry or plan and not ok  # capacity gone with work of the plan left (the dream is no part of it)
+            return ok
 
         def spend(cost=1):
             nonlocal left, spent
@@ -745,7 +751,7 @@ class Life:
             for a, b in dream:
                 if a not in live or b not in live:
                     continue
-                if not room():
+                if not room(plan=False):
                     break
                 spend()
                 na, nb = (root.read(live[x]) for x in (a, b))
@@ -763,7 +769,9 @@ class Life:
         out = run(v, "check")
         assert " 0 errors" in out, out
         self.clock_at(rec["at"] + timedelta(minutes=self.sleep_minutes))
-        run(v, "sleep", "done", f"alltag sleep {i} of {day}")
+        word = {"silent": [], "honest": ["--out-of-time" if ran_dry else "--no-out-of-time"], "always_time": ["--out-of-time"],
+                "always_choice": ["--no-out-of-time"]}[sl.says]
+        run(v, "sleep", "done", f"alltag sleep {i} of {day}", *word)
         row = Vault(self.root).rows("sleep.tsv", SLEEP_FIELDS)[-1]
         rec.update(did=did, row=row, done_at=self.at(), size=int(row[8]), left=int(row[9]), expired=int(row[6]),
                    pleft={k: int(row[PART_COL[k] + 2]) if digits(row[PART_COL[k] + 2]) else None for k in PARTS},

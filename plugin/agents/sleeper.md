@@ -49,7 +49,9 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
    "reason"` only when they share words, not substance; the pair returns after a cooldown. The far pair needs
    a shared mechanism, quantity or method; a hunch with rank becomes a question note. A link without a
    concrete why is wrong. A second `sb sleep plan` repeats the open pairs; it brings no new ones.
-7. `sb check` must pass. Then `sb sleep done "<one-sentence summary>"`.
+7. `sb check` must pass. Then `sb sleep done "<one-sentence summary>"`, with the reason it ended when you know it: if time
+   or context grew short and you stop before the plan is done, stop there and add `--out-of-time`; if you stop with time
+   left, or the plan is done, add `--no-out-of-time`. When unsure, leave the flag out: sb then judges from the log.
 
 Budget: only what the plan lists. Never delete files, never rewrite `.sb/*.tsv`, never write outside the
 vault. Reply with one line: what changed (promoted, merged, archived, fixed, vetoed, linked) and what stayed undone.

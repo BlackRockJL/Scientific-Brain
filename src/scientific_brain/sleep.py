@@ -1207,8 +1207,10 @@ def promotion_warning(v: Vault) -> str | None:
             f"more than the vault's own {big_k / big_n:.0%} before; capture less, or check the rank")
 
 
-def finish(v: Vault, summary: str, day: date) -> list:
-    """End the sleep: expire due inbox lines the plan showed, snapshot the checked notes, log the sleep; returns the output lines."""
+def finish(v: Vault, summary: str, day: date, out_of_time: bool | None = None) -> list:
+    """End the sleep: expire due inbox lines the plan showed, snapshot the checked notes, log the sleep; returns the output lines.
+    out_of_time: the sleeper's word that time or context ran short before the plan was done (True), or that it stopped with
+    time left or finished (False); None when it did not say. It is the last column of the row (`usage.ENDED_COL`), absent when None."""
     with v.locked():
         start = started(v)
         if start is None:
@@ -1238,8 +1240,11 @@ def finish(v: Vault, summary: str, day: date) -> list:
         cols = [x for k in usage.PARTS for x in (parts.get(k) or ("", "", "", ""))[:3]] if parts else []
         tail = [after["inbox"], after["verify"], after["forget"], *((parts.get(k) or ("",) * 4)[3] for k in usage.PARTS),
                 *parts["hot"]] if parts else []
-        v.append("sleep.tsv", usage.stamp(day), len(booked), prom, use["archive"], use["create"], use["veto"], len(expired), summary,
-                 size, left, park, *cols, *tail)
+        row = [usage.stamp(day), len(booked), prom, use["archive"], use["create"], use["veto"], len(expired), summary, size, left, park,
+               *cols, *tail]
+        if out_of_time is not None:  # no word, no column: the row stays as before
+            row += [""] * (usage.ENDED_COL - len(row)) + ["time" if out_of_time else "choice"]  # padded: the word keeps its column
+        v.append("sleep.tsv", *row)
         m, fol, notes = usage.renames(v), usage.follower(v), load(v)
         nope = rejected_now(v, start)
         (v.sb_dir / SLEEPING).unlink()

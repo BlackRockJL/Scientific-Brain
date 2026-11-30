@@ -339,7 +339,7 @@ def cmd_sleep(a):
         idx.update(sleep.mark_verified(v, a.slugs, day, a.via))
         print("verified: " + ", ".join(a.slugs))
     else:
-        print("\n".join(sleep.finish(v, a.summary, day)))
+        print("\n".join(sleep.finish(v, a.summary, day, a.out_of_time)))
 
 
 def cmd_hook(a):
@@ -551,7 +551,11 @@ def main(argv=None) -> int:
     q = sp.add_parser("unverifiable", help="park a note no source or neighbour can check; it returns when changed or after a rest")
     q.add_argument("slug")
     q.add_argument("reason")
-    sp.add_parser("done", help="end the sleep").add_argument("summary")
+    q = sp.add_parser("done", help="end the sleep")
+    q.add_argument("summary")
+    q.add_argument("--out-of-time", action=argparse.BooleanOptionalAction, default=None,
+                   help="say whether time or context ran short before the plan was done (--out-of-time), or the sleeper stopped "
+                        "with time left or finished (--no-out-of-time); leave it out when unsure")
     sp.add_parser("baseline", help="accept all notes as checked in their current form, e.g. after an import").add_argument(
         "--seed", type=int, metavar="DAYS", help="give notes without use a start use, so they fade one by one within DAYS")
     cmd("stats", cmd_stats, "counts, stability, learned values, inbox, last sleep")

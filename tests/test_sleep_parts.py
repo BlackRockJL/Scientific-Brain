@@ -179,7 +179,7 @@ def test_week_parts_reads_size_done_hot_held_wait_after_and_time_of_a_row(root):
     write_log(root, "sleep.tsv", row(stamp="2026-11-05T12:00", total=(25, 4), park=2, inbox=(40, 5, 1), verify=(40, 5, 0),
                                      upkeep=(40, 5, 5), queues=(3, 4, 5), held=(1, 2, 3)))
     (p,) = usage.week_parts(Vault(root))
-    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "hot_done": 10, "held": 6,
+    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "hot_done": 10, "held": 6, "ended": None,
                  "held_parts": {"inbox": 1, "verify": 2, "upkeep": 3}, "at": datetime(2026, 11, 5, 12),
                  "after": 3 + 4, "wait": 5 + 15 - 10 + 2 + 1 + 2}  # inbox and verify only (pairs are no inflow), parked ones too
 
@@ -189,7 +189,7 @@ def test_week_parts_takes_the_rows_within_a_week_of_the_latest_sleep_and_a_row_w
               row(stamp="2026-11-08T12:00"))
     week = usage.week_parts(Vault(root))
     assert [p.get("inbox") for p in week] == [(6, 6), None]  # 11-01 is exactly a week before the latest: in; 10-31 out
-    assert week[1] == {"hot": 0, "hot_done": 0, "held": 0, "held_parts": None, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
+    assert week[1] == {"ended": None, "hot": 0, "hot_done": 0, "held": 0, "held_parts": None, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
 
 
 def test_the_parked_column_is_neither_size_nor_done_of_a_part(root):
@@ -1145,7 +1145,7 @@ def test_the_row_has_26_fields_budget_size_left_per_part_the_queues_after_the_sl
     session(root, ["inbox", "resolve", "000000", "--drop"], ["inbox", "resolve", "000001", "--drop"],
             ["sleep", "verified", "v00", "v01", "v02", "--via", via(root, "v00", "v01", "v02")], ["archive", "f00", "--why", "faded"])
     r = last_row(root)
-    assert len(r) == usage.SLEEP_FIELDS == 28 and usage.HELD_COL == 23 and usage.HOT_COL == 26 and r[26:28] == ["0", "0"]
+    assert len(r) == usage.SLEEP_FIELDS - 1 == 28 and usage.HELD_COL == 23 and usage.HOT_COL == 26 and usage.ENDED_COL == 28 and r[26:28] == ["0", "0"]
     assert lone(root) == {"total": ["9", "3", "0"], "inbox": ["12", "3", "1"], "verify": ["12", "4", "1"],
                           "upkeep": ["12", "2", "1"], "queues": ["1", "1", "1"]}
     assert r[23:26] == ["0", "0", "0"]  # every queue fitted in its room: nothing was held

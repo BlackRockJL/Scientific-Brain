@@ -421,7 +421,8 @@ PART_COL = {"inbox": 11, "verify": 14, "upkeep": 17}  # sleep.tsv: 0-based colum
 QUEUE_COL = 20  # sleep.tsv: queues after the sleep (inbox, verify, forget) from here on
 HELD_COL = 23  # sleep.tsv: per part, work that waited when the plan was made and found no room in it (0.3.8)
 HOT_COL = 26  # sleep.tsv: the notes the plan listed to check again, and of them not verified (0.3.9)
-SLEEP_FIELDS = 28
+ENDED_COL = 28  # sleep.tsv: the sleeper's word at `sleep done`: "time" (out of time or context), "choice" (stopped or finished), or absent
+SLEEP_FIELDS = 29
 
 
 def digits(*xs) -> bool:
@@ -445,7 +446,8 @@ def part_row(r: list) -> dict:
     reads them in one list with the changed notes, done only once verified (column 28; rows before 0.3.9 count them as done),
     'hot_done' of them; 'held': waiting work the plan had no room for,
     'wait': the inbox lines and notes to check it found waiting (parked ones too), 'after': those the sleep left (columns
-    21 and 22). Upkeep
+    21 and 22), 'ended': the sleeper's word at `sleep done` (column 29): True out of time or context before the plan was
+    done, False it stopped with time left or finished, None it did not say (rows before it too). Upkeep
     stays out of wait and after: its part counts the near-duplicate pairs found anew in every plan, which are no inflow."""
     p = {k: (int(r[c + 1]), int(r[c + 1]) - min(int(r[c + 2]), int(r[c + 1])))
          for k, c in PART_COL.items() if digits(*r[c + 1:c + 3])}
@@ -457,7 +459,8 @@ def part_row(r: list) -> dict:
     logged = any(r[HELD_COL:HELD_COL + 3])  # rows before 0.3.8 log no held work
     after = int(r[QUEUE_COL]) + int(r[QUEUE_COL + 1]) if digits(*r[QUEUE_COL:QUEUE_COL + 3]) else None
     park = int(r[10]) if digits(r[10]) else 0
-    return p | {"hot": h, "hot_done": h - hot_left, "held": sum(held[:3]), "held_parts": dict(zip(PARTS, held)) if logged else None, "after": after,
+    ended = {"time": True, "choice": False}.get(r[ENDED_COL] if len(r) > ENDED_COL else "")
+    return p | {"ended": ended, "hot": h, "hot_done": h - hot_left, "held": sum(held[:3]), "held_parts": dict(zip(PARTS, held)) if logged else None, "after": after,
                 "wait": p["inbox"][0] + p["verify"][0] - h + park + held[0] + held[1] if len(p) == len(PARTS) else None}
 
 
@@ -510,7 +513,7 @@ def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, a
         seen.append(day)
         if n <= 0:
             continue
-        if not unfinished(n, d):
+        if not unfinished(n, d) and not failed:  # failed: a plan the sleeper said it ran out of time on fails with a tenth left too
             strikes = []
             fresh = fresh and n < lim
             if lim is not None and n >= lim and full:  # full: work waited beyond the plan, so it was the limit that bound it
@@ -556,23 +559,32 @@ def observations(rows: list) -> tuple:
     total, not the part; so does the last part with work left unfinished. A part with work that got nothing while the
     parts before it are finished is no lesson at first: the sleeper stopped there (`stopped_parts`); only the third sleep
     in a row that leaves that part with nothing says time ran out before it, which teaches the total (Z3: every part is
-    reached at least in every third sleep). Only in a row with one part
+    reached at least in every third sleep). The sleeper's own word ('ended' of the row) settles what sb would guess: out of
+    time (True) makes every stopped part a lesson at once, with no third sleep to wait for, and a total left undone at all
+    fails (no tolerance of a tenth: its word says the reason); stopped with time left or
+    finished (False) leaves no part to a guess: a stopped part is no lesson and does not count in the three in a row,
+    the part left unfinished with nothing later done and the last part left unfinished teach neither part nor total, and
+    the total fails only through a part passed over; without the word (None) the rules above hold. A word out of time with
+    less done than the last sleep that said so counts as a choice (`believed`). Only in a row with one part
     the order cannot tell: the part is passed over. The total fails when it is left unfinished and time ran out in inbox or verify or one of them is mostly
     undone, or time ran out before a part (upkeep too): upkeep left over once reached is no overload, since it takes what
     the other work leaves and does not hurry, but a plan whose upkeep is never reached is too long, so forgetting is never
     left out for good. A sleeper who leaves a share of one part (a lazy verifier) is no overload either. A row without all three parts (sb <= 0.3.6, or a part's
     fields broken) gives its total from columns 9 and 10, a failure when left unfinished."""
-    tot, parts, empty = [], {k: [] for k in PARTS}, dict.fromkeys(PARTS, 0)
+    tot, parts, empty, most = [], {k: [] for k in PARTS}, dict.fromkeys(PARTS, 0), 0
     for day, p, n, d in rows:
+        ended, most = believed(p.get("ended"), d, most)
         work = [k for k in PARTS if p.get(k, (0, 0))[0] > 0]
         bad = [k for k in work if unfinished(*p[k])]
         worst = [k for k in bad if p[k][0] - p[k][1] > p[k][1] > 0]
-        stopped = stopped_parts(p, empty)
+        stopped = stopped_parts(p, empty, ended)
         ran_out = set()
         for k in bad:
             later = work[work.index(k) + 1:]
+            if ended is False:  # it stopped with time left: no guess that time ran out
+                break
             if k in stopped:
-                if stopped[k]:  # the third sleep in a row that left this part with nothing: time ran out before it
+                if stopped[k]:  # out of time, or the third sleep in a row that left this part with nothing: time ran out before it
                     ran_out.add(k)
             elif later and not any(p[j][1] > 0 for j in later) or not later and len(work) > 1:
                 ran_out.add(k)
@@ -585,24 +597,39 @@ def observations(rows: list) -> tuple:
             new = ran_out | set(worst)  # cleanup left over is no overload once the sleeper reached it (F4)
             if "upkeep" in new and p["upkeep"][1] > 0:
                 new.discard("upkeep")
-            tot.append((day, n, d, d > 0 and unfinished(n, d) and (bool(new) or not whole),
+            short = bool(ended) and d < n  # its word that time ran short: the plan was too long, however little is left undone
+            tot.append((day, n, d, d > 0 and (unfinished(n, d) or short) and (bool(new) or not whole),
                         held is None or sum(held.values()) > 0))
     return tot, parts
 
 
-def stopped_parts(p: dict, empty: dict) -> dict:
-    """Part -> whether it is the third sleep in a row that left it with nothing, for the parts of row p (a `part_row`)
-    that had work and got nothing done while every part before them in the order PARTS was finished and no part after
-    them got anything: the sleeper stopped there. empty counts per part the sleeps in a row that left it with work and nothing done; it is updated."""
+def believed(ended: bool | None, done: int, most: int) -> tuple:
+    """(the sleeper's word, most) for a sleep that got `done` items done, where most is the most a sleep got done whose word
+    out of time was believed. A sleeper out of time works at its pace, so a word out of time with less done than before
+    shows it had time for more: it stopped by choice, and counts as that word (False). So a sleeper who always says out of
+    time cannot make the plan shrink step by step to what it does of one part."""
+    if ended and done < most:
+        return False, most
+    return ended, max(most, done) if ended else most
+
+
+def stopped_parts(p: dict, empty: dict, ended: bool | None = None) -> dict:
+    """Part -> whether time ran out before it, for the parts of row p (a `part_row`) that had work and got nothing done
+    while every part before them in the order PARTS was finished and no part after them got anything: the sleeper stopped
+    there. Without the sleeper's word (ended None) that is the third sleep in a row that left the part with nothing; out of
+    time (True) it is at once; stopped with time left (False) never, and such a sleep does not count in the three.
+    empty counts per part the sleeps in a row that left it with work and nothing done; it is updated."""
     out, before_done = {}, True
     for i, k in enumerate(PARTS):
         size, done = p.get(k, (0, 0))
         if size <= 0:
             continue
-        empty[k] = empty[k] + 1 if done == 0 else 0
         later = any(p.get(j, (0, 0))[0] > 0 and p[j][1] > 0 for j in PARTS[i + 1:])  # the sleeper went past it
-        if done == 0 and before_done and not later:
-            out[k] = empty[k] >= 3
+        stop = done == 0 and before_done and not later
+        if not (stop and ended is False):  # its own word: it stopped there, which no time ran out before
+            empty[k] = empty[k] + 1 if done == 0 else 0
+        if stop:
+            out[k] = bool(ended) or ended is None and empty[k] >= 3
         before_done = before_done and not unfinished(size, done)
     return out
 
@@ -742,13 +769,14 @@ def plan_parts(limits: dict, c: int, queue: dict, got: dict | None = None) -> tu
 
 def latest_done(week: list) -> dict:
     """Part -> items the latest sleep got done of it (the notes to check again left out of verify), for `plan_parts`; none
-    after a sleep that was the third in a row to leave a part with nothing (`stopped_parts`): what the parts worked first
+    after a sleep that was the third in a row to leave a part with nothing, or said out of time (`stopped_parts`): what the parts worked first
     got done then says the plan was too long, not what they need, and as floors it would starve the parts worked last."""
     if not week:
         return {}
-    empty, lesson = dict.fromkeys(PARTS, 0), False
+    empty, lesson, most = dict.fromkeys(PARTS, 0), False, 0
     for p in week:
-        lesson = all(k in p for k in PARTS) and any(stopped_parts(p, empty).values())
+        ended, most = believed(p.get("ended"), sum(p[k][1] for k in PARTS if k in p), most)
+        lesson = all(k in p for k in PARTS) and any(stopped_parts(p, empty, ended).values())
     if lesson:
         return {}
     p = week[-1]

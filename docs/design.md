@@ -226,7 +226,13 @@ due and takes only the room the other work leaves).
   when it is left mostly undone on two days in a row while a part worked after it got something done, halfway between
   the most done and the smallest failed list: that is the sleeper who went past a long list. When nothing worked after
   an unfinished part got done, time ran out, which teaches the total, not a part. A part with work that gets nothing while the parts before it are
-  finished counts as stopped there at first; the third such sleep in a row teaches the total (time ran out before it). The notes to check again count as done only once verified.
+  finished counts as stopped there at first; the third such sleep in a row teaches the total (time ran out before it). The sleeper may say why a sleep ended
+  (`sleep done --out-of-time` or `--no-out-of-time`, the last column of `sleep.tsv`, `time` or `choice`; no column when it said nothing, as in older rows); sb takes its word and guesses nothing against it, except as below. Out of time:
+  every part stopped at counts as time ran out before it, at once, and a plan left undone at all fails (the tenth of tolerance is for a note skipped for a
+  reason, and the word names it). With time left (a choice): no part comes from a guess to time having run out, a stopped part is no lesson and does not count in the three in a row, and the total fails
+  only through a part passed over. A word out of time with less done than the last sleep that said so is not believed (the sleeper had time for more) and counts as a choice, so a sleeper who always says out of
+  time cannot make the plan shrink step by step to what it does of one part. Without the word the rules above hold. Why: the third sleep is too slow for forgetting under a constant flood (it is served last). A sleeper
+  that always says choice teaches sb nothing, so its plan stays as long as it was and verify and forgetting wait while the inbox list alone fills its capacity. The notes to check again count as done only once verified.
 - **When to sleep:** due after seven days, or when waiting work reaches a full plan and five hours have passed, at
   most three times a calendar day. A full plan is learned as the plan size is, from the sleeps of the week, but starting
   at 40 every week and at most the plan size, or less what the sleeps of the week showed a sleep gets done (sleep more

@@ -362,7 +362,7 @@ def test_logs_of_older_versions_give_the_same_numbers_and_are_rewritten_by_the_n
     outs = [ok(v, "sleep", "done", "second sleep") for v in (new, oldv)]
     assert outs[0] == outs[1]
     assert hashes(new) == hashes(oldv)
-    assert [len(r) for r in tsv(oldv, "sleep.tsv")][-1] == usage.SLEEP_FIELDS and all(len(r) == 4 for r in tsv(oldv, "snapshot.tsv"))
+    assert [len(r) for r in tsv(oldv, "sleep.tsv")][-1] == usage.ENDED_COL and all(len(r) == 4 for r in tsv(oldv, "snapshot.tsv"))  # no word, no column
     assert tsv(oldv, "sleep.tsv")[-1][1:7] == tsv(new, "sleep.tsv")[-1][1:7]
     assert waiting(oldv) == waiting(new) == {"inbox": 2, "verify": 0, "forget": 0}
     assert sb(oldv, "check")[0] == 0
