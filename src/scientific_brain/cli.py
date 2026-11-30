@@ -336,7 +336,7 @@ def cmd_sleep(a):
     elif a.sub == "verified":
         if sleep.started(v) is None:
             raise SbError("sleep verified works only during a sleep (sb sleep begin)")
-        idx.update(sleep.mark_verified(v, a.slugs, day, a.via))
+        idx.update(sleep.mark_verified(v, a.slugs, day, a.via, a.quote))
         print("verified: " + ", ".join(a.slugs))
     else:
         print("\n".join(sleep.finish(v, a.summary, day, a.out_of_time)))
@@ -548,6 +548,8 @@ def main(argv=None) -> int:
     q = sp.add_parser("verified", help="mark notes as checked against a source or a neighbour note")
     q.add_argument("slugs", nargs="+")
     q.add_argument("--via", help="the entry of sources: or the neighbour note the notes were checked against (required)")
+    q.add_argument("--quote", action="append", help="a number or phrase the note states and --via holds, word for word; one per note, "
+                   "in the order of the notes (needed where sb can read what --via names)")
     q = sp.add_parser("unverifiable", help="park a note no source or neighbour can check; it returns when changed or after a rest")
     q.add_argument("slug")
     q.add_argument("reason")

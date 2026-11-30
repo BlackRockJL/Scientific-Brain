@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, init_vault, sb, via
+from helpers import add_note, init_vault, sb, via, vargs
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
@@ -262,7 +262,7 @@ def test_a_sharpened_pair_never_returns(tmp_path, monkeypatch):
         assert frozenset(sharp) in pairs_of(plan)
         for s in sharp:  # new title, cue and gist: the coverage falls to nothing
             put(root, s, w.take(4), w.take(3), w.take(8) + ".")
-        sim.run(root, "sleep", "verified", *sharp, "--via", via(root, *sharp))
+        sim.run(root, "sleep", "verified", *sharp, *vargs(root, *sharp))
     sleep_on(root, monkeypatch, D0, judge)
     for k in range(1, 3 * SPAN + 1):
         day = D0 + timedelta(days=k)

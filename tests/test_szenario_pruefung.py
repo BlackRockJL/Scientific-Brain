@@ -4,6 +4,8 @@ The goals are the user's, with fixed limits (never sb's own numbers):
 - a note counts as checked only against something it can be checked against: an entry of its `sources:` or a neighbour the
   plan of the sleep gave it (`sleep verified` works only during a sleep). A sleeper who names any other note (a
   copper figure "checked" against a note about mesh quality) is refused, and no note ends up checked against it (Z7);
+- a check shows what it found (FB 5): where sb can read what `--via` names (a local source file, a neighbour note) it wants a
+  number or phrase the note states, word for word in that source; naming the source alone checks nothing;
 - a check fades like the note does: a note whose last check is older than its own stability comes back to a plan in quiet
   times, a freshly checked one does not;
 - notes that were never checked (taken over by `sleep baseline`) are reached in quiet weeks: of 80 such notes at least half
@@ -75,9 +77,105 @@ def test_during_a_sleep_a_note_is_not_checked_against_one_that_is_neither_source
     code, out, err = sim.sb(root, "sleep", "verified", "a-note", "--via", "f-note")
     assert code != 0, f"a-note was marked as checked against f-note (a note about the mesh): {out}"
     assert not verified_on(root, "a-note"), "a-note carries a check although sb refused it"
-    assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note")[0] == 0, "the neighbour of the plan is refused"
+    assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note", "--quote", "boundary layer")[0] == 0, "the neighbour of the plan is refused"
     assert sim.sb(root, "sleep", "verified", "a-two", "--via", SRC)[0] == 0, "an entry of the sources is refused"
     assert verified_on(root, "a-note") and verified_on(root, "a-two")
+
+
+# ---- a check that shows what it found (FB 5) ----------------------------------------------------------------------------
+
+DATA = "# run 12\nwall temperature 3.2 K at 0.5 s\nheat flux 7.1 W per square metre\n"
+
+
+def readable_vault(tmp_path, monkeypatch):
+    """checked_vault with the source src/ftcs.py as a local text file (so sb can read it); a-note states 3.2 K, which the file
+    holds, a-two states 9.9 W, which it does not, c-note a figure inside 13.25 that stands in the file only as 3.2."""
+    root = checked_vault(tmp_path, monkeypatch)
+    (root / "src").mkdir()
+    (root / "src" / "ftcs.py").write_text(DATA, encoding="utf-8")
+    make(root, "c-note", HEAT)
+    for slug, text in (("a-note", "The wall temperature reached 3.2 K."), ("a-two", "The heat flux was 9.9 W."), ("c-note", "A rise of 13.25 K.")):
+        p = root / "notes" / "heat" / f"{slug}.md"
+        p.write_text(p.read_text(encoding="utf-8") + f"\n{text}\n", encoding="utf-8")
+    return root
+
+
+def test_naming_a_readable_source_checks_nothing_without_what_was_found_there(tmp_path, monkeypatch):
+    """FB 5: a sleeper that marks without looking names the note's own source. Where sb can read that source it wants a number or
+    phrase of the note that stands in it, word for word (case and spacing aside): no quote, a quote that is not in the note, one
+    that is not in the source, one that is only part of a longer number, and one of stop words are refused and the note is not
+    checked; a quote the note and the source both hold is taken."""
+    root = readable_vault(tmp_path, monkeypatch)
+    sim.run(root, "sleep", "begin")
+    sim.run(root, "sleep", "plan")
+    refused = {"no quote": [], "not in the note": ["--quote", "0.5 s"], "not in the source": ["--quote", "9.9 W"],
+               "a part of 13.25": ["--quote", "3.2"], "stop words only": ["--quote", "the of"]}
+    for what, q in refused.items():
+        slug = "c-note" if what == "a part of 13.25" else "a-two" if what == "not in the source" else "a-note"
+        code, _, err = sim.sb(root, "sleep", "verified", slug, "--via", SRC, *q)
+        assert code != 0, f"{what}: {slug} was checked against the source it named"
+        assert not verified_on(root, slug) or verified_on(root, slug) < "2026-11-08", f"{what}: {slug} carries a check although sb refused it ({err.strip()})"
+    assert sim.sb(root, "sleep", "verified", "a-note", "--via", SRC, "--quote", "Wall  TEMPERATURE")[0] == 0, \
+        "a quote of the note that stands in the source (case and spacing differ) is refused"
+    assert verified_on(root, "a-note") == "2026-11-08"
+
+
+def test_a_group_needs_one_quote_per_note(tmp_path, monkeypatch):
+    root = readable_vault(tmp_path, monkeypatch)
+    sim.run(root, "sleep", "begin")
+    sim.run(root, "sleep", "plan")
+    code, _, err = sim.sb(root, "sleep", "verified", "a-note", "a-two", "--via", SRC, "--quote", "3.2 K")
+    assert code != 0 and "one per note" in err, (code, err)
+    code, _, err = sim.sb(root, "sleep", "verified", "a-note", "a-two", "--via", SRC, "--quote", "3.2 K", "--quote", "heat flux")
+    assert code == 0, err
+    assert verified_on(root, "a-note") == verified_on(root, "a-two") == "2026-11-08"
+
+
+def test_a_neighbour_is_a_check_only_with_a_phrase_both_notes_hold(tmp_path, monkeypatch):
+    """The neighbour the plan gives is a note sb can read: the quote must stand in it and in the note checked."""
+    root = checked_vault(tmp_path, monkeypatch)
+    sim.run(root, "sleep", "begin")
+    sim.run(root, "sleep", "plan")
+    assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note")[0] != 0, "a neighbour was taken as a check without a quote"
+    assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note", "--quote", "quasar")[0] != 0, "a quote in neither note was taken"
+    assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note", "--quote", "wall temperature profile")[0] == 0
+    assert verified_on(root, "a-note") == "2026-11-08"
+
+
+def test_a_source_sb_cannot_read_is_named_as_before(tmp_path, monkeypatch):
+    """A source that is not a local text file (here src/ftcs.py is not there) stays a name: no quote is needed."""
+    root = checked_vault(tmp_path, monkeypatch)
+    sim.run(root, "sleep", "begin")
+    sim.run(root, "sleep", "plan")
+    assert sim.sb(root, "sleep", "verified", "a-two", "--via", SRC)[0] == 0
+    assert verified_on(root, "a-two") == "2026-11-08"
+
+
+def source_prep(life):
+    """The notes' own words as the source file src/ftcs.py they name: a sleeper that looks finds them there."""
+    notes = Vault(life.root)
+    text = "\n".join(notes.read(rel).body for rel in notes.scan("notes"))
+    (life.root / "src").mkdir(exist_ok=True)
+    (life.root / "src" / "ftcs.py").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("careless", [False, True])
+def test_a_sleeper_that_names_the_source_without_looking_leaves_the_notes_unchecked(tmp_path, monkeypatch, careless):
+    """45 new notes, each naming a source file sb can read, a sleep is due on day 0: a sleeper that quotes what it found checks
+    a plan's worth of them (at least 40); one that names the source and shows nothing checks none of them, and sb refuses each."""
+    monkeypatch.setenv("SB_TODAY", "2026-11-01T12:00")
+    life = sim.make_life(tmp_path, notes=6, unchecked=45, sessions=SESS)
+    source_prep(life)
+    life.live(3, lambda d, day: {}, Sleeper("careless" if careless else "diligent", quotes="none" if careless else "found"))
+    v = Vault(life.root)
+    checked = [s for s in (p[0] for p in life.pool) if v.read(v.find(s, ("notes",))).get("verified")]
+    left = life.days[-1]["q_verify"]
+    refused = sum(r.get("quote_refused", 0) for r in life.recs)
+    assert life.recs, "no sleep ran: the scenario is void"
+    if careless:
+        assert not checked and left >= 45 and refused >= 40, f"{len(checked)} notes carry a check, {left} wait; refused {refused}"
+    else:
+        assert len(checked) >= 40 and left <= 5, f"{len(checked)} checked, {left} wait"
 
 
 # ---- a check that fades ---------------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -100,3 +101,43 @@ def via(vault, *slugs) -> str:
     ways = [fits(s) for s in slugs if s in notes] or [[]]
     common = [x for x in ways[0] if all(x in w for w in ways[1:])]
     return (common or ways[0] or sorted(set(notes) - set(slugs)) or ["none"])[0]
+
+
+def quote_args(vault, name, slugs) -> list:
+    """`--quote` arguments for `sleep verified <slugs> --via <name>`, one per note: what a sleeper that looked would quote, a
+    number or word of the note that stands in what `name` is (found by sb's own check); [] where sb reads nothing. Where the
+    source file holds nothing of the note, the title is added to it first: the figures the note reports are in its source."""
+    from scientific_brain import sleep
+    vt, out = Vault(Path(vault)), []
+    for s in slugs:
+        try:
+            n = vt.read(vt.find(s, ("notes",)))
+            w = sleep.witness(vt, n, name)
+        except Exception:  # noqa: BLE001  (no such note, a note sb cannot read: sb says so itself)
+            return []
+        if w is None:
+            return []
+        text = sleep.note_text(n)
+        for attempt in (0, 1):
+            words = sleep.NUMBER.findall(text) + re.findall(r"\w[\w.,-]*\w|\w", text)
+            hit = None
+            for c in words:
+                try:
+                    sleep.check_quote(vt, s, n, name, c)
+                except Exception:  # noqa: BLE001  (SbError: this candidate is not in both)
+                    continue
+                hit = c
+                break
+            if hit or attempt or w[0] != "file":
+                break
+            with open(w[1], "a", encoding="utf-8") as f:
+                f.write(f"\n# {n.get('title')} {n.get('cue')}\n")
+        out += ["--quote", hit or (words[0] if words else "x")]  # a quote sb refuses where nothing fits
+    return out
+
+
+def vargs(vault, *slugs) -> list:
+    """`--via <name> [--quote ...]` for the notes: the way `via` names (an entry of the sources, a neighbour) and the quotes
+    sb wants where it can read that."""
+    name = via(vault, *slugs)
+    return ["--via", name, *quote_args(vault, name, slugs)]

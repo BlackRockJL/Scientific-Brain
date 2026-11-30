@@ -784,14 +784,26 @@ def sleep_rows(v: Vault, day: date | None = None, ahead: timedelta = timedelta(0
     return sorted(out, key=lambda x: x[0])
 
 
+def done_rows(v: Vault) -> list:
+    """(time, items a sleep managed) of the sleep rows up to now: the size of a plan it finished (at most a tenth left,
+    columns 9 and 10), else what it did; rows without a plan are left out."""
+    return [(at, n if 10 * min(left, n) <= n else n - min(left, n)) for at, r in sleep_rows(v) if (t := total(r)) for n, left in [t]]
+
+
 def demonstrated(v: Vault) -> int:
-    """The most a sleep managed within WEEK days up to the latest sleep (not after now): the size of a plan it finished
-    (at most a tenth left, columns 9 and 10), else what it did; 0 without such a row. What a sleeper has shown, no floor of the plan (`plan_size`)."""
-    rows = [(at, n if 10 * min(left, n) <= n else n - min(left, n)) for at, r in sleep_rows(v) if (t := total(r)) for n, left in [t]]
+    """The most a sleep managed within WEEK days up to the latest sleep (not after now); 0 without such a row. What a
+    sleeper has shown, no floor of the plan (`plan_size`)."""
+    rows = done_rows(v)
     if not rows:
         return 0
     last = rows[-1][0]
     return max(done for at, done in rows if (last - at).days <= WEEK)
+
+
+def proven_size(v: Vault) -> int:
+    """The most a sleep ever managed (the whole log up to now, `done_rows`); 0 without one. What the sleeper has shown it can
+    clear, whatever a weak week made of the plan size: the pace an import fades at (`sleep.spread`) is set by it."""
+    return max((done for _, done in done_rows(v)), default=0)
 
 
 def plan_parts(limits: dict, c: int, queue: dict, got: dict | None = None) -> tuple:

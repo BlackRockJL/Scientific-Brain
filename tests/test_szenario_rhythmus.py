@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import scientific_brain
 import sim
-from helpers import add_note, init_vault, via
+from helpers import add_note, init_vault, via, vargs
 from sim import Sleeper, run
 
 from scientific_brain import inbox, usage
@@ -390,7 +390,7 @@ def test_an_edit_after_the_sleeper_checked_a_note_is_not_blessed(tmp_path):
     slug, path, _ = life.pool[-1]
     run(root, "sleep", "begin")
     run(root, "sleep", "plan")
-    run(root, "sleep", "verified", slug, "--via", via(root, slug))
+    run(root, "sleep", "verified", slug, *vargs(root, slug))
     sim.edit_note(root, path, "Remeasured 7 on 2026-11-02.", "2026-11-02")
     life.clock_at(datetime(2026, 11, 2, 9, 30))
     run(root, "sleep", "done", "verified one")

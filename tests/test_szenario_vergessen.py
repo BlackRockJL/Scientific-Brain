@@ -18,10 +18,11 @@ from datetime import date, datetime, timedelta
 
 import pytest
 import sim
+from helpers import write_log
 from sim import Sleeper, sleeps
 from test_alltag import deadline_kept, table
 
-from scientific_brain import inbox
+from scientific_brain import inbox, usage
 from scientific_brain.vault import Vault
 
 COST = {"derivation": 5, "source": 5}
@@ -65,6 +66,35 @@ def veto_year(root):
                     archived_on[s] = k
             sim.run(root, "sleep", "done", f"veto sleep of day {k}")
         return dict(listed=listed, archived_on=archived_on, unused=unused, used=used, archived=sorted(sim.archived(root)))
+
+
+# ---- an import in a weak week (E2 N2, FB 7) -----------------------------------------------------------------------------
+
+def import_fade_end(root, rows):
+    """Days until the last of 150 never used notes fades, after a plain `sleep baseline` on top of the sleep log `rows`."""
+    with pytest.MonkeyPatch.context() as mp:
+        today = date(2026, 11, 8)
+        mp.setenv("SB_TODAY", f"{today}T10:00")
+        root, vocab, rng = sim.init_vault(root), sim.Vocab(random.Random(3)), random.Random(4)
+        for i in range(150):
+            t, c, g = (" ".join(vocab.pick(rng, k)) for k in (4, 3, 12))
+            sim.write_note(root, f"n-{i:03d}", "heat", "finding", f"{t} zq{i}", c, g, (today - timedelta(days=rng.randint(200, 300))).isoformat())
+        write_log(root, "sleep.tsv", *rows)
+        sim.run(root, "sleep", "baseline")
+        v = Vault(root)
+        return max((usage.fade_day(x[4], x[5], today) - today).days for x in usage.scores(v, today))
+
+
+def test_an_import_in_a_weak_week_fades_as_fast_as_after_a_strong_one(tmp_path):
+    """The pace an import fades at follows what the sleeper has shown it can clear, not the plan size of the import day: after
+    plans of 40 to 77 done in full, a weak week (two days that left most of 77 undone) shrinks the plan to 17; the 150 notes
+    still fade within a quarter more days than after the strong weeks alone (old rule: the pace was the 17 of that week)."""
+    def row(planned, left, ago):
+        return [(datetime(2026, 11, 8, 12) - timedelta(days=ago)).isoformat(timespec="minutes"), 0, 0, 0, 0, 0, 0, "s", planned, left]
+    strong = [row(40, 0, 40), row(50, 0, 35), row(62, 0, 30), row(77, 0, 24)]
+    weak = strong + [row(77, 60, 3), row(77, 65, 2)]
+    ref, mine = import_fade_end(tmp_path / "strong", strong), import_fade_end(tmp_path / "weak", weak)
+    assert mine <= 1.25 * ref, f"the import fades out in {mine} days after a weak week, in {ref} after the strong weeks"
 
 
 # ---- lives with a wave ------------------------------------------------------------------------------------------------

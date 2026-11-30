@@ -3,7 +3,7 @@ reasons, and `verified` accepted for any note without naming what it was checked
 from datetime import date
 
 import pytest
-from helpers import add_note, init_vault, sb
+from helpers import add_note, init_vault, quote_args, sb
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
@@ -65,11 +65,11 @@ def test_a_note_a_later_plan_listed_can_be_parked_and_one_never_listed_is_refuse
 def test_a_note_the_sleeper_created_can_be_verified_once_a_later_plan_lists_it(tmp_path, monkeypatch):
     root = one_at_a_time(tmp_path, monkeypatch, "n1")
     assert verify_list(sb(root, "sleep", "plan")[1]) == ["n1"]
-    assert sb(root, "sleep", "verified", "n1", "--via", "nb")[0] == 0
+    assert sb(root, "sleep", "verified", "n1", "--via", "nb", *quote_args(root, "nb", ["n1"]))[0] == 0
     mk(root, "late", 7)
     assert sb(root, "sleep", "verified", "late", "--via", "nb")[0] == 2  # no plan has shown it yet
     assert verify_list(sb(root, "sleep", "plan")[1]) == ["late"]
-    assert sb(root, "sleep", "verified", "late", "--via", "nb")[0] == 0
+    assert sb(root, "sleep", "verified", "late", "--via", "nb", *quote_args(root, "nb", ["late"]))[0] == 0
 
 
 # ---- 3. verified only for listed notes, and naming what they were checked against ----------------------------------
@@ -100,7 +100,7 @@ def test_verified_names_a_source_or_a_neighbour_and_logs_it(tmp_path, monkeypatc
     assert code == 2 and "add it to the sources: of n1 first" in err
     assert "verified:" not in (root / "notes" / "p" / "n1.md").read_text(encoding="utf-8")
     assert sb(root, "sleep", "verified", "n1", "--via", "src/ftcs.py")[0] == 0  # an entry of its sources:
-    assert sb(root, "sleep", "verified", "n1", "--via", "nb")[0] == 0  # or a neighbour note
+    assert sb(root, "sleep", "verified", "n1", "--via", "nb", *quote_args(root, "nb", ["n1"]))[0] == 0  # or a neighbour note (with a quote)
     rows = [r.split("\t") for r in (root / ".sb" / "verified.tsv").read_text(encoding="utf-8").splitlines()]
     assert [r[:3] for r in rows] == [[TODAY.isoformat(), "n1", "src/ftcs.py"], [TODAY.isoformat(), "n1", "nb"]]
 

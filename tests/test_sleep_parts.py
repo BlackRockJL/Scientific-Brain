@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, init_vault, sb, write_log, via
+from helpers import add_note, init_vault, sb, write_log, via, vargs
 
 from scientific_brain import inbox, sleep, usage
 from scientific_brain.vault import Vault
@@ -1015,7 +1015,7 @@ def test_the_most_active_notes_are_done_only_once_verified(tmp_path):
     for i in listed_lines(out):
         sb(root, "inbox", "resolve", i, "--drop")
     for s in listed_verify(out):
-        assert sb(root, "sleep", "verified", s, "--via", via(root, s))[0] == 0
+        assert sb(root, "sleep", "verified", s, *vargs(root, s))[0] == 0
     sb(root, "sleep", "done", "settled all but the twelve to check again")
     r = last_row(root)
     assert r[8:11] == ["17", "12", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["12", "12"]  # left until verified (fixA review 5)
@@ -1090,7 +1090,7 @@ def test_checks_the_plan_deferred_come_back_and_nothing_starves(tmp_path, monkey
     sb(root, "sleep", "begin")
     first = listed_verify(plan(root))
     assert len(first) == 6
-    sb(root, "sleep", "verified", *first[:3], "--via", via(root, *first[:3]))  # three of six left open
+    sb(root, "sleep", "verified", *first[:3], *vargs(root, *first[:3]))  # three of six left open
     sb(root, "sleep", "done", "half")
     assert learn_now(root)[0] == {}  # 3 of 6 left: no larger plan got less done, no limit
     never = {f"v{i:02d}" for i in range(10)} - set(first)
@@ -1103,7 +1103,7 @@ def test_checks_the_plan_deferred_come_back_and_nothing_starves(tmp_path, monkey
             # the plan is C = 6 (H, the plan of 6 left half): the four never listed come first, two deferred checks follow
             assert never <= set(got) and len(got) == 6 and set(got) - never <= set(first[3:]), got
         seen |= set(got)
-        sb(root, "sleep", "verified", *got, "--via", via(root, *got))
+        sb(root, "sleep", "verified", *got, *vargs(root, *got))
         sb(root, "sleep", "done", "verified what it listed")
         if sleep.backlog(Vault(root), TODAY)["verify"] == 0:
             break
@@ -1144,7 +1144,7 @@ def test_the_row_has_26_fields_budget_size_left_per_part_the_queues_after_the_sl
     out = plan(root)
     assert parts_line(out) == {"inbox": (3, 3, True), "verify": (4, 4, True), "upkeep": (2, 2, True)}
     session(root, ["inbox", "resolve", "000000", "--drop"], ["inbox", "resolve", "000001", "--drop"],
-            ["sleep", "verified", "v00", "v01", "v02", "--via", via(root, "v00", "v01", "v02")], ["archive", "f00", "--why", "faded"])
+            ["sleep", "verified", "v00", "v01", "v02", *vargs(root, "v00", "v01", "v02")], ["archive", "f00", "--why", "faded"])
     r = last_row(root)
     assert len(r) == usage.SLEEP_FIELDS - 1 == 28 and usage.HELD_COL == 23 and usage.HOT_COL == 26 and usage.ENDED_COL == 28 and r[26:28] == ["0", "0"]
     assert lone(root) == {"total": ["9", "3", "0"], "inbox": ["12", "3", "1"], "verify": ["12", "4", "1"],
@@ -1160,7 +1160,7 @@ def test_the_queues_are_counted_after_the_snapshot_a_checked_changed_note_is_gon
     for s in ("u0", "u1"):  # edited since the check: changed
         p = root / "notes" / "p" / f"{s}.md"
         p.write_text(p.read_text(encoding="utf-8") + "\nA new sentence.\n", encoding="utf-8")
-    out = session(root, ["sleep", "verified", "u0", "--via", via(root, "u0")])
+    out = session(root, ["sleep", "verified", "u0", *vargs(root, "u0")])
     assert listed_verify(out) == ["u0", "u1"]
     t = lone(root)
     assert t["verify"] == ["40", "2", "1"] and t["queues"] == ["0", "1", "0"]  # u0 no longer waits
@@ -1176,7 +1176,7 @@ def test_a_note_verified_and_edited_afterwards_still_waits_in_the_queue(tmp_path
         p.write_text(p.read_text(encoding="utf-8") + "\nA new sentence.\n", encoding="utf-8")
     sb(root, "sleep", "begin")
     plan(root)
-    assert sb(root, "sleep", "verified", "u0", "--via", via(root, "u0"))[0] == 0
+    assert sb(root, "sleep", "verified", "u0", *vargs(root, "u0"))[0] == 0
     p = root / "notes" / "p" / "u0.md"
     p.write_text(p.read_text(encoding="utf-8") + "\nEdited after the check.\n", encoding="utf-8")
     sb(root, "sleep", "done", "u0 edited after its check")
@@ -1216,10 +1216,10 @@ def test_verify_left_is_a_note_not_verified_not_parked_and_not_checked(tmp_path)
     sb(root, "sleep", "begin")
     listed = listed_verify(plan(root))
     assert listed == [f"v{i:02d}" for i in range(6)]
-    assert sb(root, "sleep", "verified", "v00", "--via", via(root, "v00"))[0] == 0
+    assert sb(root, "sleep", "verified", "v00", *vargs(root, "v00"))[0] == 0
     assert sb(root, "sleep", "unverifiable", "v01", "nothing to check it against")[0] == 0
     assert sb(root, "rename", "v03", "v03-new")[0] == 0
-    assert sb(root, "sleep", "verified", "v03-new", "--via", via(root, "v03-new"))[0] == 0  # verified under the new name
+    assert sb(root, "sleep", "verified", "v03-new", *vargs(root, "v03-new"))[0] == 0  # verified under the new name
     assert sb(root, "rename", "v04", "v04-new")[0] == 0  # renamed, still open
     sb(root, "sleep", "done", "mixed")
     t = lone(root)
@@ -1312,7 +1312,7 @@ def test_an_edit_settles_a_pair_only_for_a_note_that_is_not_on_this_plans_verify
     elif how == "edit-other":
         sim.edit_note(root, "notes/p/e00b.md", "Merged text.", TODAY.isoformat())
     else:
-        assert sb(root, "sleep", "verified", "e00a", "--via", via(root, "e00a"))[0] == 0
+        assert sb(root, "sleep", "verified", "e00a", *vargs(root, "e00a"))[0] == 0
     sb(root, "sleep", "done", how)
     assert lone(root)["upkeep"] == ["40", "2", str(left_)], how
 
@@ -1387,7 +1387,7 @@ def test_a_second_plan_in_the_same_sleep_changes_neither_the_part_budgets_nor_th
     before = {k: sleep.remembered(v, k) for k in ("parts", "work", "size")}
     for i in listed_lines(first):
         sb(root, "inbox", "resolve", i, "--drop")
-    sb(root, "sleep", "verified", *listed_verify(first)[:2], "--via", via(root, *listed_verify(first)[:2]))
+    sb(root, "sleep", "verified", *listed_verify(first)[:2], *vargs(root, *listed_verify(first)[:2]))
     second = plan(root)  # a smaller plan: the rest of the work
     assert parts_line(second) != parts_line(first) or header(second) != header(first)
     assert {k: sleep.remembered(v, k) for k in ("parts", "work", "size")} == before
@@ -1787,7 +1787,7 @@ def test_a_note_created_during_a_sleep_does_not_make_the_verify_part_larger(tmp_
     got = listed_verify(out)
     assert len(got) == 3 and parts_line(out)["verify"][0] == 3
     mkn(root, "midsleep", 99, created="2026-11-08", updated="2026-11-08")
-    assert sb(root, "sleep", "verified", *got, "--via", via(root, *got))[0] == 0
+    assert sb(root, "sleep", "verified", *got, *vargs(root, *got))[0] == 0
     assert sb(root, "sleep", "done", "three checked, one note made meanwhile")[0] == 0
     r = last_row(root)
     assert r[23:26] == ["0", "1", "0"] and r[20:23][1] == "2"  # queue after: the unlisted one and the new one
@@ -1839,7 +1839,7 @@ def test_a_plan_where_everything_fits_holds_nothing_and_a_second_plan_does_not_c
     root = world(tmp_path, inbox=4, verify=4, forget=2)
     sb(root, "sleep", "begin")
     first = plan(root)
-    sb(root, "sleep", "verified", *listed_verify(first)[:2], "--via", via(root, *listed_verify(first)[:2]))
+    sb(root, "sleep", "verified", *listed_verify(first)[:2], *vargs(root, *listed_verify(first)[:2]))
     plan(root)  # a second plan only shows what is left
     assert sb(root, "sleep", "done", "after two plans")[0] == 0
     assert last_row(root)[23:26] == ["0", "0", "0"]

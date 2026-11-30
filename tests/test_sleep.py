@@ -2,7 +2,7 @@ import re
 from datetime import date, timedelta
 
 import pytest
-from helpers import add_note, make_vault, sb, via
+from helpers import add_note, make_vault, sb, via, vargs
 
 from scientific_brain import usage
 from scientific_brain.index import Index
@@ -82,7 +82,7 @@ def test_verify_a_keeps_unverified_notes_until_a_sleep_verifies_them(tmp_path):
     v = make_vault(tmp_path)
     assert "## 4. Verify: 7 new or changed" in sb(v, "sleep", "plan")[1]
     sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", "scheme-choice", "couple-time-step-to-mesh", "--via", via(v, "scheme-choice", "couple-time-step-to-mesh"))
+    sb(v, "sleep", "verified", "scheme-choice", "couple-time-step-to-mesh", *vargs(v, "scheme-choice", "couple-time-step-to-mesh"))
     assert sb(v, "sleep", "done", "first")[0] == 0
     assert len(tsv(v, "snapshot.tsv")) == 3  # the two verified notes and the one verified before
     out = sb(v, "sleep", "plan")[1]
@@ -121,7 +121,7 @@ def test_verified_marks_changes_hash_not(tmp_path):
     sb(v, "sleep", "begin")
     p = v / "notes" / "heat" / "scheme-choice.md"
     before = p.read_text()
-    assert sb(v, "sleep", "verified", "scheme-choice", "ftcs-stability-limit", "--via", via(v, "scheme-choice", "ftcs-stability-limit"))[0] == 0
+    assert sb(v, "sleep", "verified", "scheme-choice", "ftcs-stability-limit", *vargs(v, "scheme-choice", "ftcs-stability-limit"))[0] == 0
     text = p.read_text()
     assert "verified: 2026-11-08\n" in text and "updated: " + before.split("updated: ")[1].split("\n")[0] in text
     assert sb(v, "check")[0] == 0
@@ -129,8 +129,8 @@ def test_verified_marks_changes_hash_not(tmp_path):
     sb(v, "recall", "scheme", "choice")
     assert "work\tedit\tscheme-choice" not in (v / ".sb" / "usage.tsv").read_text()
     assert "(changed)" not in sb(v, "sleep", "plan")[1]  # verified does not make a note look changed
-    assert sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))[0] == 2
-    code, _, err = sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
+    assert sb(v, "sleep", "verified", "scheme-choice", *vargs(v, "scheme-choice"))[0] == 2
+    code, _, err = sb(v, "sleep", "verified", "scheme-choice", *vargs(v, "scheme-choice"))
     assert "only during a sleep" in err and code == 2
 
 
@@ -332,7 +332,7 @@ def baseline(v):
     """A first sleep that verifies every note, so the snapshot holds all of them."""
     sb(v, "sleep", "begin")
     for s in sorted(p.stem for p in (v / "notes").rglob("*.md")):  # each against a source or a linked note (F7)
-        assert sb(v, "sleep", "verified", s, "--via", via(v, s))[0] == 0, s
+        assert sb(v, "sleep", "verified", s, *vargs(v, s))[0] == 0, s
     sb(v, "sleep", "done", "baseline")
 
 
@@ -558,7 +558,7 @@ def test_use_during_a_sleep_survives_for_notes_outside_the_plan(tmp_path):
     assert TODAY not in ev("late-note") and TODAY not in ev(inside)  # nothing counts while the sleep runs
     sb(v, "sleep", "done", "s")
     assert ev("late-note")[TODAY] == 1.0  # the plan did not name it, so nobody but the parallel session read it
-    assert ev(inside)[TODAY] == 1.0  # show and recall are the main session's (the sleeper reads files), planned or not
+    assert TODAY not in ev(inside)  # a read of a note the plan names is the sleeper's, no use (FB 1)
     assert TODAY not in ev(edited)  # an edit of a note the plan names is the sleeper's
 
 

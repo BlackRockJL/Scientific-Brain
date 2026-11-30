@@ -3,7 +3,7 @@ import re
 from datetime import date, timedelta
 
 import pytest
-from helpers import add_note, init_vault, sb, write_log, via
+from helpers import add_note, init_vault, sb, write_log, via, vargs
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
@@ -168,7 +168,7 @@ def test_leftover_counts_the_size_of_the_plan_and_what_is_still_waiting(tmp_path
     assert sb(root, "inbox", "resolve", "aaaaaa", "--drop")[0] == 0 and left(root) == (5, 4)
     assert sb(root, "archive", "c1", "--why", "faded")[0] == 0 and left(root) == (5, 3)  # no longer a candidate
     assert sb(root, "sleep", "veto", "c2", "the multigrid smoother is still the reference")[0] == 0 and left(root) == (5, 2)  # a veto is use
-    assert sb(root, "sleep", "verified", "n1", "--via", via(root, "n1"))[0] == 0 and left(root) == (5, 1)
+    assert sb(root, "sleep", "verified", "n1", *vargs(root, "n1"))[0] == 0 and left(root) == (5, 1)
     assert sb(root, "inbox", "resolve", "bbbbbb", "--wait")[0] == 0 and left(root) == (5, 0)  # a wait booked in this sleep is a decision too
 
 

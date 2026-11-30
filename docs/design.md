@@ -94,8 +94,13 @@ Nothing about forgetting is set by hand; the vault learns it from its own log.
 Usage events, at most one per note and day (the strongest counts): creation, `show`, `restore`, editing in a work
 session are full reviews, the first hit of `recall` half a one; a sleep veto weighs what vetoes have proven (below). Calls during a sleep do not count
 by themselves, so maintenance cannot keep notes alive. `sb` cannot tell the sleeper from a parallel session, so the
-sleep's calls are logged as sleep and `sleep done` gives `recall` and `show` back for every note, named by the plan
-or not (the sleeper calls neither, so they are the main session's); an edit of a note the plan names lapses (taken for the
+sleep's calls are logged as sleep and `sleep done` gives `recall` and `show` back as use of the work session only for notes
+that are neither named by a plan of the sleep (read after its first plan; the marker `planrow` holds the usage rows before it) nor
+claimed by the sleep nor forgetting candidates (judged before anything is given back). The sleeper reads exactly those, the notes of its lists and
+the candidates it is to forget, and a read there must neither keep a candidate alive nor reopen the once-only veto (FB 1: a `show` of a
+listed candidate counted as full use, so the note left the candidates and a second veto was taken). A read before the first plan, or of a note
+outside every plan, is the user's other session (E3) and is given back. The price: a parallel session's read of a planned note
+or a candidate during the sleep is lost; a lost read of a candidate shows again as a candidate in the next plan. An edit of a note the plan names lapses (taken for the
 sleeper's own: verify fixes, merges, dream links), also when the main session made it. Vetoes count as they are. A marker older than a day is a forgotten one: it tags nothing and blocks nothing.
 Edits found by the index sync are logged as `sync`, so that an import is not taken for use. A rename carries the
 events logged before it to the new name, counted by row, so a name freed by it starts without history.
@@ -139,7 +144,18 @@ with overview notes still fades one by one.
 
 The plan is computed without a model; the agent only judges. The agent works the lists in the order consolidate, verify the new and changed notes, condense, forget, the notes to
 check again, dream (sections 1, 4, 2, 3, 4, 5 of the plan): new knowledge is settled before old is cleared away, and forgetting does not hurry (it makes no sleep
-due and takes only the room the other work leaves).
+due and takes only the room the other work leaves), except when forgetting got nothing done last time: if none of the candidates the last
+live plan listed is settled (all still candidates), they come before the other candidates and the plan marks the first `left over`, which the
+sleeper settles first, before consolidate (FB 2; `.sb/forgetting.tsv`: date, slug, renames so far of the candidates the last live plan listed; the
+first plan of a sleep sets the set, a later plan repeats it). Without that, forgetting under a constant flood is last in a sleep that is full
+before it, in every sleep: in a flood of captures with a sleeper that stops at 25 items no candidate was archived in ten sleeps and the queue
+grew from 4 to 10. Now a sleep that served none is followed by one that serves one, so forgetting is served in every second sleep at the latest;
+once one is settled the order stays, so a wave of candidates (an import, a pause) takes no room from new work. Every sleep would put forgetting
+before the inbox for good. The one item worked first is the one place forgetting is guaranteed in a plan, and it comes out of the inbox lines where those fill their room, so verify keeps
+its own (the sleeper that always says choice, whose inbox list alone fills its capacity). The log counts it with the inbox
+(`.sb/sleeping` `lead`, `leftover_parts`): the parts are worked in the order of PARTS, and upkeep progress with verify untouched would read as a sleeper that
+went past verify, so the plan size would not shrink for a weak sleeper (the light-load return test). Where it is all of upkeep (one candidate) it stays
+there: a sleeper that gives up on verify by choice (the replay of 28 November) would else look out of time, and the plan would shrink.
 
 - **Consolidate:** each open inbox line with its three most similar notes; pairs of similar inbox lines mark a
   finding captured twice.
@@ -150,7 +166,10 @@ due and takes only the room the other work leaves).
   cue words are in the note, both ways as coverage is measured, so the answer is the same and most notes cost a set
   lookup. A plan asks the index at most as often as it holds items, and stops one pair beyond what it could list; the
   notes it did not reach are compared first by the next plan, the longest waiting first, so a plan after a long pause
-  costs what a normal one does and no note is lost. A pair is listed when the best other note covers at least 60 % of them, measured both ways and the smaller share
+  costs what a normal one does and no note is lost. Two numbers of this search are not learned, on purpose (FB 7): the cycle of
+  30 days (FLOOR, the existing lower bound of a learned rest: the windows of days tile only while the cycle stays the same, a learned cycle that
+  moves would skip or repeat notes), and one question per place of the plan (a pair needs at least one and takes two places, so
+  the limit lets the hit rate fall to a half; it bounds the time of a plan at Z9, which no learned size can without a clock). A pair is listed when the best other note covers at least 60 % of them, measured both ways and the smaller share
   counting (an overview note contains the words of every note it summarises), and neither links the other
   (linked parts of one topic are not duplicates), and it was not judged unrelated (`sb sleep unrelated`) lately: such a
   pair rests like a rejected dream pair.
@@ -171,12 +190,18 @@ due and takes only the room the other work leaves).
   its own stability comes back, the most active first; after them the notes a baseline took over without a check, the
   most active first. Forget candidates never: whether a note is needed comes first. Each listed note gets three
   neighbours to compare with.
-  `sleep verified <slug> ... --via <source or neighbour>` names what the notes were compared with: an entry of each
+  `sleep verified <slug> ... --via <source or neighbour> --quote "<number or phrase>"` names what the notes were compared with: an entry of each
   note's `sources:` (a file not listed there is refused until it is) or a neighbour that bears on it: during a sleep
   whose plan ran, one a plan of the sleep listed under the note (the marker keeps them); before a plan, a note it links
   to or that links to it. Any other note is refused, since it would let a check through that nothing backs; `.sb/verified.tsv`
-  holds date, slug, that name and renames so far. sb cannot see whether a check happened, but a named source makes
-  the claim checkable afterwards, and a note with nothing to name has to be parked instead. Once a plan of the sleep
+  holds date, slug, that name and renames so far. sb cannot see whether a check happened, but it can see what a check found
+  (FB 5): where it can read what `--via` names (a source entry that is a local text file, or a neighbour note) it wants one
+  `--quote` per note, a number or phrase of the note that stands in that file or note word for word (case and white space aside, as a whole
+  word or number: 3.2 is not in 13.25), and refuses a quote that is not in the note, not in the source, or has no number or word of its own;
+  naming the source alone had let a sleeper mark notes without looking (2 of 6 `verified` notes of the audit had no cover). A source sb
+  cannot read (a URL, a binary file, no local file) stays a name as before; no threshold, no sampling. What stays: a phrase both texts
+  hold is shared words, not proof that the figure is right, and a sleeper can quote a common word of the title; the quote makes a lazy check cost a look
+  into the file, not a correct one. A note with nothing to name has to be parked instead. Once a plan of the sleep
   ran, `verified` and `unverifiable` take only notes one of its plans listed to check (`verified` also the most
   ones to check again): the first plan's list and what a later plan showed, such as a note created or changed during the
   sleep (a later plan lists the notes it shows under verify in the marker). A note on no list is refused with the
@@ -267,7 +292,8 @@ due and takes only the room the other work leaves).
   total goes item by item to the part with the most waiting work per room, within its limit, then to the notes to
   check again. Forget candidates take only the room inbox and verify leave, at least one while any wait: new work is
   settled before old is cleared away, and forgetting does not hurry (it makes no sleep due either). Inside upkeep the
-  near-duplicate pairs come first, at least one while one waits (a pair costs two), and forget takes the rest. Oldest inbox lines first; a due line is not
+  near-duplicate pairs come first, at least one while one waits (a pair costs two), and forget takes the rest; candidates the
+  last plan listed and nobody settled come first among them. Oldest inbox lines first; a due line is not
   forced in, since it expires only once shown. Notes to check come longest waiting first: a new note since it was
   created, a changed one since its last check, so a note edited again and again still comes up. What does not fit is
   reported as deferred. Size and work of a sleep are those of its first plan; a later plan in the same sleep lists the
@@ -299,7 +325,8 @@ due and takes only the room the other work leaves).
   its `created` date and is a candidate at once when it is older than `S0`. A seed sets the stability so that
   the note rests T days, with T running from 30 to DAYS, the least recently updated note first (the file keeps the
   weight w = √((T + 1)/(H + 1)) of earlier versions, H = 90, 180 for decisions and derivations). So an import of 1000 notes with `--seed 365` brings about three forget candidates a day instead
-  of all of them in the first sleep.
+  of all of them in the first sleep. A plain `baseline` fades an import at the pace of the plan size, or of the most a sleep ever managed if that
+  is more (`usage.proven_size`), so a weak week on the import day does not slow a whole import (E2 N2: 62 archivings against 237).
 
 ## Review
 

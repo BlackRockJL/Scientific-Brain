@@ -223,22 +223,15 @@ def test_a_flood_of_captures_leaves_every_part_a_place_in_the_plan(run, part):
             assert x["listed"][PART_KEYS[part]] >= 1, f"sleep {x['i']}: {x['before'][part]} {part} items wait, the plan lists none\n{table(r)}"
 
 
-SILENT_FORGET = pytest.mark.xfail(strict=True, reason="a sleeper that stops before forgetting and says nothing: the plan learns its pace "
-                                  "from the second failing day, but every probe above it puts forgetting last again and the sleeper "
-                                  "gets none of it done (FB 2, the order of forget in the plan; with `--out-of-time` it works: "
-                                  "flood_cap_honest)")
-
-
-@pytest.mark.parametrize("name, part", [("flood_cap", "inbox"), ("flood_cap", "verify"), pytest.param("flood_cap", "forget", marks=SILENT_FORGET),
+@pytest.mark.parametrize("name, part", [("flood_cap", "inbox"), ("flood_cap", "verify"), ("flood_cap", "forget"),
                                         ("flood_cap_honest", "inbox"), ("flood_cap_honest", "verify"), ("flood_cap_honest", "forget")])
 def test_a_flood_of_captures_does_not_starve_a_part_of_a_real_sleeper(run, name, part):
     """A sleeper that does 25 items a sleep (inbox first) gets at least one verify and inbox item done in every sleep once
-    sb has seen its pace: the inbox does not eat the whole capacity. Forgetting (Z3 as for the dream): every plan with
-    candidates lists one, and the sleeper gets one done at least in every third sleep with candidates; it comes last (new
-    knowledge before cleanup, sleeper.md), so time may run out before it in a single sleep. Without a word at `sleep done`
-    sb cannot tell a sleeper that ran out of time before forgetting from one that stopped by choice: forgetting stays
-    last under a constant flood and gets no item done in three sleeps (flood_cap, a known limit, FB 2); a sleeper that
-    says it ran out of time (flood_cap_honest) has forgetting served at once."""
+    sb has seen its pace: the inbox does not eat the whole capacity. Forgetting comes last (new knowledge before cleanup,
+    sleeper.md), so in a sleep that is full before it the candidates stay undone; after such a sleep the next plan marks the
+    first candidate left over and the sleeper works it first (FB 2). So every plan with candidates lists one, and the sleeper
+    never gets nothing of forgetting done in two sleeps in a row while candidates wait (Z3: a part with waiting work is
+    served; in every sleep would put forgetting before the inbox for good, a question for the user)."""
     r = run(name)
     ds = done(r)[FIRST:]
     if part != "forget":
@@ -246,11 +239,12 @@ def test_a_flood_of_captures_does_not_starve_a_part_of_a_real_sleeper(run, name,
             if x["before"][part] > 0:
                 assert x["did"][part] >= 1, f"sleep {x['i']}: {x['before'][part]} {part} items wait, the sleeper did {x['did'][part]} (inbox {x['did']['inbox']}, units {x['units']})\n{table(r)}"
         return
-    waiting = [x for x in ds if x["before"]["forget"] > 0]
-    for x in waiting:
-        assert x["listed"]["forget"] >= 1, f"sleep {x['i']}: {x['before']['forget']} candidates wait, the plan lists none\n{table(r)}"
-    for k in range(len(waiting) - 2):
-        assert any(x["did"]["forget"] >= 1 for x in waiting[k:k + 3]), f"no forgetting in sleeps {waiting[k]['i']} to {waiting[k + 2]['i']}\n{table(r)}"
+    for x in ds:
+        if x["before"]["forget"] > 0:
+            assert x["listed"]["forget"] >= 1, f"sleep {x['i']}: {x['before']['forget']} candidates wait, the plan lists none\n{table(r)}"
+    for a, b in zip(ds, ds[1:]):
+        if a["before"]["forget"] > 0 and b["before"]["forget"] > 0:
+            assert a["did"]["forget"] or b["did"]["forget"], f"no forgetting in sleeps {a['i']} and {b['i']}\n{table(r)}"
 
 
 def test_the_dream_runs_in_every_third_sleep_although_verify_is_not_finished(run):

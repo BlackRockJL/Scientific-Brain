@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, sb, write_log, via
+from helpers import add_note, sb, write_log, via, vargs
 from sim import Sleeper
 from test_sleep_parts import TODAY, ago, full, header, listed_hot, listed_lines, listed_verify, mkn, pk, plan, row, sizes, world
 
@@ -75,10 +75,10 @@ def test_a_second_plan_lists_the_same_notes_to_check_and_done_counts_the_work(tm
     sb(root, "sleep", "begin")
     first, second = listed_verify(plan(root)), listed_verify(plan(root))
     assert first == second and len(first) == 12, (first, second)
-    assert sb(root, "sleep", "verified", *first[:5], "--via", via(root, *first[:5]))[0] == 0
+    assert sb(root, "sleep", "verified", *first[:5], *vargs(root, *first[:5]))[0] == 0
     third = listed_verify(plan(root))
     assert third[:7] == first[5:], (first, third)  # the open ones of the first list, first
-    assert sb(root, "sleep", "verified", *third[:7], "--via", via(root, *third[:7]))[0] == 0
+    assert sb(root, "sleep", "verified", *third[:7], *vargs(root, *third[:7]))[0] == 0
     sb(root, "sleep", "done", "both lists")
     r = Vault(root).rows("sleep.tsv", usage.SLEEP_FIELDS)[-1]
     assert (r[8], r[9]) == ("12", "0"), r[8:20]  # 12 planned, all 12 checked: nothing left
@@ -145,7 +145,7 @@ def test_most_active_notes_left_unverified_are_not_counted_as_done(tmp_path):
     out = plan(root)
     hot, todo = listed_hot(out), listed_verify(out)
     assert hot and todo, out
-    assert sb(root, "sleep", "verified", *todo, "--via", via(root, *todo))[0] == 0
+    assert sb(root, "sleep", "verified", *todo, *vargs(root, *todo))[0] == 0
     sb(root, "sleep", "done", "verify (a) only")
     p = usage.week_parts(Vault(root))[-1]
     assert p["hot"] == len(hot) and p["verify"] == (2 + len(hot), 2), p  # the unchecked most active notes are not done

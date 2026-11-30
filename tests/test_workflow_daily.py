@@ -19,7 +19,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, make_vault, sb, via
+from helpers import add_note, init_vault, make_vault, sb, via, vargs
 
 from scientific_brain.schema import TYPES
 from scientific_brain.vault import Vault
@@ -529,7 +529,7 @@ def test_hook_in_a_sleep_logs_the_edit_as_sleep_use_and_gives_it_back_at_done(tm
     assert edit_hook(monkeypatch, v, late) == (0, "", "")
     mine = [r for r in usage_rows(v) if r[3] == "late-note"]
     assert mine and all(r[1] == "sleep" for r in mine)  # during a sleep the edit is booked to the sleep, not to the work
-    assert sb(v, "sleep", "verified", "planned-one", "--via", via(v, "planned-one"))[0] == 0
+    assert sb(v, "sleep", "verified", "planned-one", *vargs(v, "planned-one"))[0] == 0
     code, out, err = sb(v, "sleep", "done", "hook in a sleep")
     assert code == 0, err
     back = [r for r in usage_rows(v) if r[3] == "late-note" and r[1] == "sync" and r[2] == "edit"]

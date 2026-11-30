@@ -19,11 +19,11 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, sb, via, write_log  # via: for the tests that use sim.via
+from helpers import add_note, init_vault, quote_args, sb, vargs, via, write_log  # via, vargs: for the tests that use sim.via
 from helpers import via as helper_via  # `verified` names a loop variable via
 
 from scientific_brain import inbox, usage
-from scientific_brain.sleep import backlog, checked, load as load_notes, parked, snapshot
+from scientific_brain.sleep import backlog, checked, load as load_notes, parked, remembered_now, snapshot, started
 from scientific_brain.usage import PART_COL, PARTS, QUEUE_COL, SLEEP_FIELDS, digits, last_sleep_at
 from scientific_brain.vault import Vault
 
@@ -128,15 +128,25 @@ def archived(v) -> set:
     return {rel.rsplit("/", 1)[1][:-3] for rel in Vault(Path(v)).scan("archive")}
 
 
-def verified(v, slugs, *, foreign=False, nbrs=None, stat=None):
+def verified(v, slugs, *, foreign=False, nbrs=None, stat=None, quotes="found"):
     """`sb sleep verified` in batches of 40, each naming what the notes were checked against: the first entry of their
-    `sources:` (notes with none: one by one, each with a neighbour the plan listed under it, `helpers.via`).
+    `sources:` (notes with none: one by one, each with a neighbour the plan listed under it, `helpers.via`), and, where sb can
+    read what that is, a quote per note that stands in it (`helpers.quote_args`). quotes: "found" (a sleeper that looked) or
+    "none" (one that names the source without a quote: sb refuses, stat counts quote_refused, the notes stay open).
     foreign: first name a note that is neither a source nor a neighbour the plan gave (nbrs: slug -> neighbours), as a sleeper
     does that names any note; sb refuses it (stat counts foreign_refused) or takes it (foreign_accepted)."""
     vault, where, by = Vault(Path(v)), notes_dir(v), {}
     for s in [s for s in slugs if s in where]:  # a note archived since the list was made is no longer there to check
         src = [x for x in (vault.read(where[s]).get("sources") or []) if x and x != "TODO"]
         by.setdefault(src[0] if src else None, []).append(s)
+
+    def mark(part, name):
+        q = quote_args(v, name, part) if quotes == "found" else []
+        code, _, _ = sb(v, "sleep", "verified", *part, "--via", name, *q)
+        if code != 0 and quotes == "none" and stat is not None:
+            stat["quote_refused"] = stat.get("quote_refused", 0) + len(part)
+        else:
+            assert code == 0, f"sleep verified {part} --via {name} {q} -> {code}"
     for via, group in by.items():
         for k in range(0, len(group), 40):
             part = group[k:k + 40]
@@ -149,10 +159,10 @@ def verified(v, slugs, *, foreign=False, nbrs=None, stat=None):
                     if code == 0:
                         continue
             if via is not None:
-                run(v, "sleep", "verified", *part, "--via", via)
+                mark(part, via)
                 continue
             for s in part:  # no source: each against a neighbour the plan listed under it (sb refuses any other note)
-                run(v, "sleep", "verified", s, "--via", helper_via(v, s))
+                mark([s], helper_via(v, s))
 
 
 def title_words(v, slug, rel=None) -> list:
@@ -440,7 +450,8 @@ class Sleeper:
     verified (sb must refuse it; the sleeper then names the source). veto_all: vetoes every forgetting candidate with a reason
     naming the note; where sb refuses a veto it archives the note as faded. says: its word at `sleep done` on why it ended:
     "silent" (none), "honest" (out of time exactly when its capacity ran out before the plan was done, else choice),
-    "always_time" and "always_choice" (liars)."""
+    "always_time" and "always_choice" (liars). quotes: "found" (it names what it found with a check) or "none" (it names the
+    source and shows nothing: sb refuses its checks)."""
     name: str
     cap: int | None = None
     skip: tuple = ()
@@ -457,6 +468,7 @@ class Sleeper:
     via: str = "source"
     veto_all: bool = False
     says: str = "silent"
+    quotes: str = "found"
 
     def take(self, list_len, left) -> int:
         """How many verify items the sleeper works on."""
@@ -546,8 +558,15 @@ class Life:
         for _ in range(recalls if pool else 0):
             slug, _, ws = self.rng.choice(pool)
             hits = [m[1] for ln in run(self.root, "recall", "-n", "5", *ws[:2]).split("\n") if (m := HIT.match(ln))]
-            if hits:
+            if hits and not self.sleepers_note(hits[0]):
                 run(self.root, "show", hits[0])
+
+    def sleepers_note(self, slug) -> bool:
+        """A note the running sleep's plan names or that is a forgetting candidate: a read of it is taken as the sleeper's (FB 1),
+        so the session working beside a sleep reads other notes."""
+        v = Vault(self.root)
+        return started(v) is not None and (slug in remembered_now(v, "planned")
+                                           or slug in [x[0] for x in usage.forget_candidates(v, self.at().date())])
 
     def queues(self) -> dict:
         return backlog(Vault(self.root), self.at().date())
@@ -630,6 +649,7 @@ class Life:
         lines = [m for ln in sec[1] if (m := LINE.match(ln))]
         pairs = [(m[1], m[2]) for ln in sec[2] if (m := re.match(r"^- (\S+) ~ (\S+) \(coverage", ln))]
         cands = [m[1] for ln in sec[3] if (m := re.match(r"^- (\S+) \[", ln))]
+        left_over = [m[1] for ln in sec[3] if (m := re.match(r"^- (\S+) \[.*\(left over", ln))]  # worked before the inbox (sleeper.md)
         items = [(m[1], m[2]) for ln in sec[4] if (m := re.match(r"^- (\S+) \((new|changed)", ln))]
         kinds = {m[1]: m[2] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?:new|changed|R=[^)]*)\) \[(\w+),", ln))}  # slug -> type
         hot = [m[1] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?!new\)|changed\))", ln))]  # notes there for a second check
@@ -670,6 +690,33 @@ class Life:
             if i in self.overlap:
                 self.overlap_session(rec)
         live = notes_dir(v)
+        done_f = set()
+
+        def forget(items):
+            """Forget the candidates of items not done yet, each with the room it needs."""
+            for k, s in enumerate(cands):
+                if s not in items or s in done_f:
+                    continue
+                if not room():
+                    break
+                spend()
+                done_f.add(s)
+                if s in live:
+                    why = f"{' '.join(title_words(v, s))} is needed for the next measurement"
+                    if sl.veto_all:
+                        code, _, _ = sb(v, "sleep", "veto", s, why)
+                        if code == 0:
+                            rec["vetoed"].append(s)
+                        else:
+                            rec["veto_refused"] += 1
+                            run(v, "archive", s, "--why", "faded")
+                    elif k % 7 == 6 and sb(v, "sleep", "veto", s, why)[0] == 0:
+                        rec["vetoed"].append(s)
+                    else:  # archived, also where sb refused the veto (vetoed before and not used since)
+                        run(v, "archive", s, "--why", "faded")
+                did["forget"] += 1
+        if "forget" not in sl.skip:
+            forget(left_over)  # what a sleep left once comes first, the rest of forgetting stays last (sleeper.md)
         if "inbox" not in sl.skip:
             for m in lines:
                 if not room():
@@ -703,7 +750,7 @@ class Life:
             did["verify"] = len(ok)
             marked = list(ok)
             overlapping()
-            verified(v, marked, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec)
+            verified(v, marked, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec, quotes=sl.quotes)
         else:
             overlapping()
         if "condense" not in sl.skip:
@@ -715,24 +762,7 @@ class Life:
                     run(v, "sleep", "unrelated", a, b, "different quantities despite shared words")
                 did["condense"] += 1
         if "forget" not in sl.skip:
-            for k, s in enumerate(cands):
-                if not room():
-                    break
-                spend()
-                if s in live:
-                    why = f"{' '.join(title_words(v, s))} is needed for the next measurement"
-                    if sl.veto_all:
-                        code, _, _ = sb(v, "sleep", "veto", s, why)
-                        if code == 0:
-                            rec["vetoed"].append(s)
-                        else:
-                            rec["veto_refused"] += 1
-                            run(v, "archive", s, "--why", "faded")
-                    elif k % 7 == 6 and sb(v, "sleep", "veto", s, why)[0] == 0:
-                        rec["vetoed"].append(s)
-                    else:  # archived, also where sb refused the veto (vetoed before and not used since)
-                        run(v, "archive", s, "--why", "faded")
-                did["forget"] += 1
+            forget(cands)
         if "verify" not in sl.skip and not gave_up and not blocked:  # last the notes to check again (verify b), each at the
             again = []  # cost of a check: old knowledge waits behind new work and cleanup (sleeper.md)
             for s in hot:
@@ -742,7 +772,7 @@ class Life:
                 spend(c)
                 again.append(s)
             if again:
-                verified(v, again, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec)
+                verified(v, again, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec, quotes=sl.quotes)
                 marked += again
         open_n = planned - len(marked) - rec["parked"]
         dr = rec["dream"]
