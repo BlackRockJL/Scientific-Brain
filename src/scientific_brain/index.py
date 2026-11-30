@@ -383,14 +383,29 @@ class Index:
             self._abort()
             raise
         self.created = False
+        if full:  # everything was indexed in one go: merge the segments that leaves behind
+            self._merge()
         if rebuild:
             try:
-                self.db.execute("INSERT INTO fts(fts) VALUES('optimize')")  # merge the FTS segments, then drop free pages
-                self.db.execute("VACUUM")
+                self.db.execute("VACUUM")  # drop the free pages
             except sqlite3.OperationalError as e:
                 if not _busy(e):
                     raise
         return [p.rsplit("/", 1)[1][:-3] for p in changed]
+
+    def _merge(self):
+        try:
+            self.db.execute("INSERT INTO fts(fts) VALUES('optimize')")
+        except sqlite3.OperationalError as e:
+            if not _busy(e):
+                raise
+
+    @_guarded
+    def optimize(self):
+        """Merge the FTS5 segments into one, so a query reads one list per trigram instead of one per segment (an index
+        built or grown in steps holds a score of them; about 0.4 s at 2700 notes, and the ranked questions of a plan take a
+        third less). A locked index is left as it is."""
+        self._merge()
 
     @_guarded
     def update(self, rels):
@@ -430,6 +445,22 @@ class Index:
                                                      (t, *locs, *([nfc(project)] if project else []))))
         return cnt
 
+    def _found(self, rowid, needles, need) -> bool:
+        """At least `need` of the needles (terms as quoted for FTS5) occur in the searched columns of one row: a phrase of
+        trigrams matches where the folded text holds the term as a substring."""
+        row = self.db.execute("SELECT slug, title, gist, cue, body FROM fts WHERE rowid=?", (rowid,)).fetchone()
+        if row is None:  # dropped by another process since the ranking
+            return False
+        text = "\n".join(row).lower()  # NFKD in `fold` can leave capitals (A^T), which the tokenizer reads as lower case
+        hit, left = 0, len(needles)  # no needle holds a line break, so none matches across two columns
+        for x in needles:
+            left -= 1
+            if x in text and (hit := hit + 1) >= need:
+                return True
+            if hit + left < need:
+                return False
+        return False
+
     def _need(self, good, cover):
         return math.ceil((self.v.cfg["limits"]["min_coverage"] if cover is None else cover) * len(good))
 
@@ -444,13 +475,17 @@ class Index:
         w, args = self._where(locs, project)
         need = self._need(good, cover)
         cols = "rowid, rslug, project, type, location, rtitle, rgist, rcue"
-        cov = self._hits(long, short, locs, project) if need > 1 or short else None
+        needles = [spaced(t).lower() for t in long]
+        # long terms alone: the rows read below are checked in memory (one scan of the index per term saved); a term
+        # FTS5 might read differently from a plain substring (not ASCII, under three characters) goes through `_hits`
+        lazy = need > 1 and not short and all(len(x) >= MIN_TERM and x.isascii() for x in needles)
+        cov = self._hits(long, short, locs, project) if (need > 1 or short) and not lazy else None
         rows = []
         if long:  # the coverage filter runs while reading the ranked rows, so it never loses a hit to a cut-off
             cur = self.db.execute(f"SELECT {cols} FROM fts WHERE fts MATCH ? AND {w} ORDER BY {RANK}, rslug, project, location",
                                   (COLS + "(" + " OR ".join(map(quote_term, long)) + ")", *args))
             for r in cur:
-                if need <= 1 or cov[r[0]] >= need:
+                if need <= 1 or (self._found(r[0], needles, need) if lazy else cov[r[0]] >= need):
                     rows.append(r)
                     if len(rows) >= limit:
                         break
