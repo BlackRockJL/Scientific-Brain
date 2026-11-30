@@ -25,6 +25,7 @@ from helpers import add_note, init_vault, sb, write_log, via
 from scientific_brain import inbox, sleep, usage
 from scientific_brain.vault import Vault
 
+
 TODAY = date(2026, 11, 8)
 PARTS = usage.PARTS
 EACH_PART = pytest.mark.parametrize("k", PARTS)
@@ -114,33 +115,32 @@ def root(tmp_path):
 
 # ---- 1. no part columns: the total F of 0.3.6, the capacity max(F, D) --------------------------------------------
 
-OLD_LOGS = [  # rows, F = total_budget (the 0.3.6 rule), C = budget = max(F, D, H): D the best of the week (a finished plan
-    # counts with its size, else what was done), H the plan of the latest sleep if it left more than a tenth
-    ([], 40, 40), ([old(40, 0)], 50, 50), ([old(40, 4)], 50, 50),
-    ([old(40, 5)], 35, 40),  # H: the plan of 40 left 5 (more than a tenth): the next one is not smaller
-    ([old(40, 20)], 20, 40), ([old(40, 40)], 10, 40), ([old(40, 99)], 10, 40),
-    ([old(39, 0)], 40, 40), ([old(0, 0), old(0, 9)], 40, 40),
-    ([old(40, 20), old(20, 0)], 25, 25), ([old(40, 0), old(50, 0), old(62, 0)], 78, 78), ([old(38, 0, 2)], 50, 50),
-    ([old(40, 20), old(25, 0), old(31, 0)], 31, 31),
-    ([old(60, 0)], 50, 60),  # 60 done beat F = 50
-    ([old(40, 20), old(60, 0)], 25, 60),  # F fell to 25 after the first, the second did 60
-    ([old(40, 0), old(60, 50)], 10, 60),  # one weak sleep (10 of 60) does not throttle: D = 40, H = 60, the plan stays at 60
-    ([old(40, 0, stamp="2026-10-01T12:00"), old(60, 50)], 10, 60),  # the 40 is a week older (D = 10), H = 60 holds it anyway
+OLD_LOGS = [  # rows, the plan total (`plan_size`): learned from the totals by `learn_limit`; it replaces F and C of sb 0.3.6
+    # to 0.3.8. Rows without held fields count as full, all on one day unless stamped otherwise
+    ([], 40), ([old(40, 0)], 50), ([old(40, 4)], 50),  # a finished full plan (a tenth left is finished): a quarter more
+    ([old(40, 5)], 40), ([old(40, 20)], 40), ([old(40, 40)], 40), ([old(40, 99)], 40),  # one weak day sets nothing
+    ([old(39, 0)], 40), ([old(0, 0), old(0, 9)], 40),  # a plan below the total or an empty one says nothing
+    ([old(40, 20), old(20, 0)], 40), ([old(40, 0), old(50, 0), old(62, 0)], 78),  # each probe held: a quarter more again
+    ([old(38, 0, 2)], 40),  # parked notes say nothing about capacity: 38 is below the total
+    ([old(40, 20), old(25, 0), old(31, 0)], 40),
+    ([old(60, 0)], 75), ([old(40, 20), old(60, 0)], 75),  # 60 finished at more than the total: 60 holds, probe 75
+    ([old(40, 0), old(60, 50)], 40),  # the probe of 50 was offered as 60 and failed: back to the 40 confirmed
+    ([old(40, 0, stamp="2026-10-01T12:00"), old(60, 50)], 40),
 ]
 
 
-@pytest.mark.parametrize("rows,f,c", OLD_LOGS)
-def test_without_part_columns_the_total_is_that_of_0_3_6_and_the_capacity_the_more_of_it_and_the_best_sleep(root, rows, f, c):
+@pytest.mark.parametrize("rows,c", OLD_LOGS)
+def test_without_part_columns_the_plan_total_is_learned_from_the_totals(root, rows, c):
     write_log(root, "sleep.tsv", *rows)
     v = Vault(root)
-    assert usage.total_budget(v) == f and usage.budget(v) == c and usage.budgets(v) == ({}, c)
+    assert usage.plan_size(v) == c and usage.budgets(v) == ({}, c)
 
 
 def test_the_total_is_not_clamped_when_no_part_is_learned(root, monkeypatch):
     monkeypatch.setattr(usage, "B0", 5)  # below B_MIN: the start value stands
-    assert learn(root) == ({}, 5) and usage.budget(Vault(root)) == 5
+    assert learn(root) == ({}, 5) and usage.plan_size(Vault(root)) == 5
     monkeypatch.setattr(usage, "B0", 300)  # above B_MAX: the capacity is not cut below F
-    assert usage.budget(Vault(root)) == 300
+    assert usage.plan_size(Vault(root)) == 300
 
 
 # ---- 2. rows of 6, 8, 11 and 23 fields ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ def test_rows_with_six_eight_and_eleven_fields_leave_the_parts_untouched(root):
     eight = old(None, None)[:8]
     eleven = old(40, 0, 0)
     assert learn(root, six, eight, eleven) == ({}, 50)
-    assert learn(root, eleven, six, eight) == ({}, 50) and usage.budget(Vault(root)) == 50
+    assert learn(root, eleven, six, eight) == ({}, 50) and usage.plan_size(Vault(root)) == 50
 
 
 def test_old_and_new_rows_mix_the_total_from_all_the_parts_from_the_new_ones(root):
@@ -160,14 +160,16 @@ def test_old_and_new_rows_mix_the_total_from_all_the_parts_from_the_new_ones(roo
 
 
 def test_the_total_reads_the_parked_column_of_a_row_with_part_columns(root):
-    # 38 + 2 parked fill the plan of 40; the part columns must not hang on to the parked field
-    assert learn(root, row(total=(38, 0), park=2, verify=("", "", ""))) == ({}, 50)
-    assert learn(root, row(total=(38, 0), park=0)) == ({}, 40)
+    # the part columns must not hang on to the parked field: the broken verify part leaves the total of columns 9 and 10
+    assert learn(root, row(total=(38, 0), park=2, verify=("", "", ""))) == ({}, 40)  # 38 is below the total: says nothing
+    assert learn(root, row(total=(40, 0), park=2, verify=("", "", ""))) == ({}, 50)  # a finished full plan of 40
+    assert [p.get("verify") for p in usage.week_parts(Vault(root))] == [None]
 
 
-def test_the_total_of_a_23_field_row_is_that_of_0_3_6(root):
-    assert learn(root, row(total=(40, 20))) == ({}, 40)  # F = 20; H = 40, the plan that left half
-    assert learn(root, row(total=(40, 20)), row(total=(20, 0))) == ({}, 25)  # F = 25; D = 20, H = 0 after a finished plan
+def test_the_total_of_a_23_field_row_is_learned_like_any_total(root):
+    assert learn(root, row(total=(40, 20))) == ({}, 40)  # one weak sleep sets nothing
+    assert learn(root, row(total=(40, 20)), row(total=(20, 0))) == ({}, 40)  # nor does a small finished plan after it
+    assert learn(root, row(stamp="2026-10-31T12:00", total=(40, 20)), row(total=(40, 25))) == ({}, 20)  # two days: the most done
 
 
 # ---- 3. week_parts reads the part columns --------------------------------------------------------------------------
@@ -206,7 +208,7 @@ def test_a_broken_size_or_left_skips_that_part_only_the_total_still_counts(root,
     write_log(root, "sleep.tsv", row(total=(40, 0), **good, **{k: ("5", *bad)}))
     v = Vault(root)
     (p,) = usage.week_parts(v)
-    assert {x for x in PARTS if x in p} == set(good) and usage.budget(v) == 50
+    assert {x for x in PARTS if x in p} == set(good) and usage.plan_size(v) == 50
 
 
 @EACH_PART
@@ -227,7 +229,7 @@ def test_rows_that_end_before_a_triple_leave_that_part_alone(root):
     for cut, keys in [(14, {"inbox"}), (13, set()), (16, {"inbox"}), (17, {"inbox", "verify"})]:  # a triple is 3 columns wide
         write_log(root, "sleep.tsv", whole[:cut])
         v = Vault(root)
-        assert {x for x in PARTS if x in usage.week_parts(v)[0]} == keys and usage.budget(v) == 50, cut
+        assert {x for x in PARTS if x in usage.week_parts(v)[0]} == keys and usage.plan_size(v) == 50, cut
 
 
 def test_a_broken_total_does_not_hide_the_parts(root):
@@ -290,11 +292,14 @@ def test_a_limit_is_not_forgotten_when_its_evidence_is_older_than_a_week(root, k
     assert learned(root, *rows) == {k: 21}  # a week of quiet does not let the next plan run into the same failure (fixA review 3)
 
 
-def test_a_sleep_that_left_several_parts_unfinished_teaches_no_probe(root):
+def test_a_part_teaches_a_limit_only_when_the_sleeper_went_past_it(root):
+    """Parts are worked inbox, verify, upkeep: verify left mostly undone while upkeep after it got something done was passed
+    over (a limit); with nothing done after it, time ran out (no limit, the total learns)."""
     def two(**parts):
         return [row(stamp=f"{ago(n)}T12:00", **parts) for n in (1, 0)]  # two days in a row
     assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 0))) == {"verify": 12}  # verify alone
-    assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 8))) == {}  # upkeep too: time ran out
+    assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 8))) == {"verify": 12}  # went past it
+    assert learned(root, *two(inbox=(10, 10, 0), verify=(20, 20, 15), upkeep=(10, 10, 10))) == {}  # time ran out in verify
 
 
 def test_each_part_is_judged_on_its_own_columns(root):
@@ -306,18 +311,18 @@ def test_a_limit_is_cut_at_b_max(root, monkeypatch):
     assert learned(root, pk(3, "verify", 30, 30), pk(2, "verify", 40, 10), pk(1, "verify", 50, 10)) == {"verify": 20}  # 35 cut
 
 
-def test_b_min_bounds_f_not_a_limit(root, monkeypatch):
+def test_b_min_bounds_the_plan_total_not_a_limit(root, monkeypatch):
     monkeypatch.setattr(usage, "B_MIN", 15)
-    write_log(root, "sleep.tsv", *[row(stamp=f"{ago(n)}T12:00", total=(40, 40), inbox=(20, 20, 15)) for n in (1, 0)])  # two days
+    write_log(root, "sleep.tsv", *[row(stamp=f"{ago(n)}T12:00", total=(40, 38), inbox=(20, 20, 18)) for n in (1, 0)])  # two days
     v = Vault(root)
-    assert usage.total_budget(v) == 15 and usage.budgets(v) == ({"inbox": 12}, 40)  # F at its floor; H holds C at 40
+    assert usage.budgets(v) == ({"inbox": 11}, 15)  # 2 done of the total: B_MIN; the part halfway between 2 and 20
 
 
 def test_b0_starts_the_total(root, monkeypatch):
     monkeypatch.setattr(usage, "B0", 20)
     assert learn(root) == ({}, 20)
     assert learn(root, row(inbox=(10, 10, 0))) == ({}, 20)
-    assert usage.budget(Vault(root)) == 20
+    assert usage.plan_size(Vault(root)) == 20
 
 
 # ---- 5. long mixed logs -------------------------------------------------------------------------------------------
@@ -388,22 +393,6 @@ def test_sleep_rows_are_the_rows_with_a_readable_time_oldest_first_padded_to_23_
                                      datetime(2026, 11, 2), datetime(2026, 11, 3, 12), datetime(2026, 11, 5, 12)]
 
 
-@pytest.mark.parametrize("args,out", [
-    ((40, None, 40, 4, 0, 10), (50, None)),      # exactly a tenth left of a full plan: finished, a quarter more
-    ((40, None, 40, 5, 0, 10), (35, 40)),        # more than a tenth: what was done, 40 is the known limit
-    ((40, None, 39, 0, 0, 10), (40, None)),      # a plan below the budget says nothing
-    ((40, None, 39, 0, 1, 10), (50, None)),      # a parked note fills it
-    ((40, 40, 36, 0, 0, 10), (40, 40)),
-    ((39, 40, 39, 0, 0, 10), (40, 41)),          # just below the limit: halfway towards it, and the limit rises by one
-    ((40, None, 40, 40, 0, 10), (10, None)),     # nothing done: the floor, and no limit (below the floor says nothing)
-    ((40, None, 20, 0, 0, 1, 20), (25, None)),   # the plan was made with a budget of 20
-    ((100, None, 100, 0, 0, 10), (125, None)),
-    ((190, None, 190, 0, 0, 10), (200, None)),   # capped at B_MAX
-])
-def test_step_is_the_learning_rule_of_0_3_6_that_the_total_keeps(args, out):
-    assert usage.step(*args) == out
-
-
 def test_demonstrated_is_zero_without_a_row_that_says_what_a_sleep_did(root):
     assert demo(root) == 0  # no log at all
     assert demo(root, ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s"], ["2026-09-01", 3, 1, 0, 2, "summary"]) == 0  # rows of before 0.3
@@ -420,9 +409,11 @@ def test_demonstrated_is_the_most_done_in_the_week_up_to_the_latest_sleep(root):
 def test_demonstrated_runs_from_the_latest_sleep_not_from_today(root, monkeypatch):
     rows = [sl(31, 100, 10, "10"), sl(1, 40, 10), sl(5, 30, 10), sl(8, 12, 7)]
     assert demo(root, *rows) == 30
-    for today in ("2026-11-09", "2026-12-24", "2027-06-01", "2026-11-02"):
+    for today in ("2026-11-09", "2026-12-24", "2027-06-01"):
         monkeypatch.setenv("SB_TODAY", today)
         assert usage.demonstrated(Vault(root)) == 30, today
+    monkeypatch.setenv("SB_TODAY", "2026-11-02")  # the rows after now are a wrong clock (F6): 10-31 (100) is the best left
+    assert usage.demonstrated(Vault(root)) == 100
 
 
 def test_demonstrated_takes_the_latest_by_time_not_the_last_appended(root):
@@ -431,9 +422,9 @@ def test_demonstrated_takes_the_latest_by_time_not_the_last_appended(root):
     assert demo(root, sl(31, 100, 10, "10"), sl(1, 30, 10), sl(8, 12, 7)) == 20  # and in file order as well
 
 
-def test_demonstrated_does_not_look_at_what_today_is_and_takes_rows_dated_ahead(root):
-    # SB_TODAY is 11-08: a row of 11-14 is the latest and the one of 11-10 is within the week before it
-    assert demo(root, sl(14, 8, 0), sl(10, 50, 0), sl(1, 99, 0)) == 50
+def test_demonstrated_leaves_out_rows_dated_after_now(root):
+    # SB_TODAY is 11-08: rows of 11-14 and 11-10 are a wrong clock (F6) and count only once the clock reaches them
+    assert demo(root, sl(14, 8, 0), sl(10, 50, 0), sl(1, 99, 0)) == 99
 
 
 def test_left_beyond_the_size_is_the_size_so_nothing_is_done_not_a_negative(root):
@@ -487,72 +478,30 @@ def test_a_row_with_a_zone_and_one_without_mix_in_local_time(root):
         time.tzset()
 
 
-def test_the_capacity_is_the_more_of_the_total_and_the_best_sleep_of_the_week(root):
-    assert usage.budget(Vault(root)) == 40  # no log: B0
-    write_log(root, "sleep.tsv", old(40, 0), old(60, 50))  # F fell to 10, the best sleep did 40
-    v = Vault(root)
-    assert (usage.total_budget(v), usage.demonstrated(v), usage.budget(v)) == (10, 40, 60)  # H: the plan of 60 left most
-    write_log(root, "sleep.tsv", old(40, 0), old(60, 20))  # F = 40 (40 done), best 40; the plan of 60 left a third: H = 60
-    assert usage.budget(Vault(root)) == 60
-    write_log(root, "sleep.tsv", old(40, 0), old(60, 10))  # F = 50, best 50, but 10 of 60 is more than a tenth: H = 60
-    assert usage.budget(Vault(root)) == 60
-    write_log(root, "sleep.tsv", old(40, 0), old(60, 6))  # exactly a tenth left is finished: D = 60, no H; F grows to 62
-    assert (usage.demonstrated(Vault(root)), usage.total_budget(Vault(root)), usage.budget(Vault(root))) == (60, 62, 62)
-    write_log(root, "sleep.tsv", old(40, 0), old(45, 4))  # a finished plan of 45: F = 50 (45 + 0 < 50 says nothing), D = 45
-    assert usage.budget(Vault(root)) == 50
-
-
-def test_the_real_start_of_2026_11_27_the_latest_plan_that_left_work_sets_the_capacity(root):
-    # budget 12 after weak sleeps, the best of last week 22 done; the last plan of 40 left 28: H = 40, so the next one is 40
-    rows = [sl(20, 30, 8, "11"), sl(24, 40, 28, "11"), sl(25, 20, 8, "11"), sl(26, 40, 28, "11")]
-    write_log(root, "sleep.tsv", *rows)
-    v = Vault(root)
-    assert usage.total_budget(v) == 12 and usage.demonstrated(v) == 22 and usage.budget(v) == 40
-    write_log(root, "sleep.tsv", *rows[:3])  # the last plan of 20 left 8 (more than a tenth): H = 20; D = 22 is more
-    assert usage.budget(Vault(root)) == 22
-
-
-def test_the_capacity_is_cut_at_b_max_unless_the_total_is_above_it(root, monkeypatch):
-    write_log(root, "sleep.tsv", old(300, 0))  # F = 50, D = 300
-    assert usage.budget(Vault(root)) == 200
-    monkeypatch.setattr(usage, "B_MAX", 30)  # F is cut to 30 too, and so is the capacity
-    assert (usage.total_budget(Vault(root)), usage.budget(Vault(root))) == (30, 30)
+def test_the_plan_total_is_cut_at_b_max_unless_the_start_value_is_above_it(root, monkeypatch):
+    write_log(root, "sleep.tsv", old(300, 0))  # 300 finished: the probe of 375 is cut
+    assert usage.plan_size(Vault(root)) == 200
     monkeypatch.setattr(usage, "B_MAX", 100)
-    write_log(root, "sleep.tsv", old(100, 0))
-    assert usage.budget(Vault(root)) == 100  # D = 100 is within the cut max(B_MAX, F)
-    write_log(root, "sleep.tsv", old(150, 0))
-    assert usage.budget(Vault(root)) == 100  # D = 150 is cut
-    monkeypatch.setattr(usage, "B0", 300)  # a start value above B_MAX stands, the capacity is not cut below F
+    assert usage.plan_size(Vault(root)) == 100
+    monkeypatch.setattr(usage, "B0", 300)  # a start value above B_MAX stands
     write_log(root, "sleep.tsv")
-    assert usage.budget(Vault(root)) == 300
-    write_log(root, "sleep.tsv", old(250, 0))  # a row puts F within the bounds (0.3.6): 100; D = 250 is cut to it
-    assert (usage.total_budget(Vault(root)), usage.budget(Vault(root))) == (100, 100)
-
-
-def test_after_a_weak_sleep_the_threshold_falls_and_the_capacity_holds_at_the_best_of_the_week(root):
-    """Spec 0.3.8: a sleep is due at F, which falls after a weak sleep (sleep again soon); the plan capacity C holds at the
-    most a sleep did in the week, so the next plan is not throttled."""
-    first = old(40, 0, stamp="2026-11-01T12:00")  # F = 50 after it, D = 40: C = 50
-    weak = old(60, 50, stamp="2026-11-02T12:00")  # a plan of 60 of which 50 stayed undone: F = 10, D = 40
-    write_log(root, "sleep.tsv", first, weak)
-    v = Vault(root)
-    assert usage.total_budget(v) == 10 and usage.demonstrated(v) == 40 and usage.budget(v) == 60  # H: the weak plan of 60
+    assert usage.plan_size(Vault(root)) == 300
 
 
 def test_the_capacity_does_not_depend_on_the_parts(root):
-    assert learn(root, want(inbox=12)) == ({}, 40) and usage.budget(Vault(root)) == 40
+    assert learn(root, want(inbox=12)) == ({}, 40) and usage.plan_size(Vault(root)) == 40
     assert learned(root, *limited(inbox=12, verify=6, upkeep=5)) == {"inbox": 12, "verify": 6, "upkeep": 5}
-    assert usage.budget(Vault(root)) == 40  # not 23
+    assert usage.plan_size(Vault(root)) == 40  # not 23
 
 
-def test_a_shrunk_total_does_not_shrink_the_capacity_below_the_plan_that_left_work(root):
-    got = learn(root, row(total=(40, 30), inbox=(8, 8, 0)))  # 10 of 40 done: F = 10, D = 10, H = 40
-    assert got == ({}, 40) and usage.total_budget(Vault(root)) == 10
+def test_one_weak_sleep_shrinks_neither_the_plan_nor_the_threshold(root):
+    got = learn(root, row(total=(40, 30), inbox=(8, 8, 0)))  # 10 of 40 done, on one day
+    assert got == ({}, 40) and usage.plan_size(Vault(root)) == 40
 
 
 def test_the_capacity_is_not_clamped_for_a_start_value_outside_the_bounds(root, monkeypatch):
     monkeypatch.setattr(usage, "B0", 5)
-    assert learn(root, want(inbox=1)) == ({}, 5) and usage.budget(Vault(root)) == 5
+    assert learn(root, want(inbox=1)) == ({}, 5) and usage.plan_size(Vault(root)) == 5
 
 
 # ---- 10. SB_TODAY with a time of day -----------------------------------------------------------------------------
@@ -799,8 +748,8 @@ def world(tmp_path, inbox=0, verify=0, forget=0, pairs=0, active=0, due=0, log=(
         note(f"v{i:02d}", created="2026-11-02", updated="2026-11-02")
     for i in range(forget):
         note(f"f{i:02d}", created="2025-10-04", updated="2025-10-04", verified="2026-10-01")
-    for i in range(active):
-        note(f"a{i:02d}", created="2026-11-02", updated="2026-11-02", verified="2026-11-02")
+    for i in range(active):  # taken over by a baseline without a check: a snapshot row, no `verified:` (F7: checked when
+        note(f"a{i:02d}", created="2026-11-02", updated="2026-11-02")  # a plan has room)
     for i in range(pairs):
         n += 1
         for s in "ab":
@@ -812,6 +761,9 @@ def world(tmp_path, inbox=0, verify=0, forget=0, pairs=0, active=0, due=0, log=(
         write_log(root, "inbox.tsv", *lines)
     if log:
         write_log(root, "sleep.tsv", *log)
+    if active:
+        vt = Vault(root)
+        sleep.save_snapshot(vt, {f"a{i:02d}": sleep.digest(vt.read(vt.find(f"a{i:02d}", ("notes",)))) for i in range(active)})
     return root
 
 
@@ -865,10 +817,11 @@ def listed_pairs(out) -> list:
 def test_a_flood_in_the_inbox_takes_what_the_limited_parts_leave(tmp_path, flood):
     root = world(tmp_path, inbox=flood, verify=20, forget=8, log=limited(verify=6, upkeep=5))  # C = 40
     out = plan(root)
-    got = min(flood, 29)  # what C = 40 leaves beside verify's 6 and upkeep's 5
-    assert header(out)[:2] == (got + 11, 40)
-    assert parts_line(out) == {"inbox": (got, got, True), "verify": (6, 6, False), "upkeep": (5, 5, False)}
-    assert len(listed_lines(out)) == got and len(listed_verify(out)) == 6 and len(listed_forget(out)) == 5
+    got = min(flood, 33)  # what C = 40 leaves beside verify's 6 and forget's one item
+    up = min(5, 1 + 33 - got)  # forget takes what inbox and verify leave, within its limit of 5
+    assert header(out)[:2] == (got + 6 + up, 40)
+    assert parts_line(out) == {"inbox": (got, got, True), "verify": (6, 6, False), "upkeep": (up, up, False)}
+    assert len(listed_lines(out)) == got and len(listed_verify(out)) == 6 and len(listed_forget(out)) == up
     assert listed_hot(out) == []  # work waits beyond the plan: verify (b) gets no room
 
 
@@ -885,8 +838,8 @@ def test_with_nothing_learned_a_flood_shares_the_total_max_min_fair_with_verify(
     root = world(tmp_path, inbox=60, verify=20, forget=8)
     out = plan(root)
     assert header(out)[:2] == (40, 40)
-    # water filling of 40 over the queues 60, 20, 8: 13 each, upkeep keeps its 8 and the 5 it leaves go to the two long queues
-    assert parts_line(out) == {"inbox": (16, 16, True), "verify": (16, 16, True), "upkeep": (8, 8, True)}
+    # water filling of 40 over inbox 60 and verify 20; forget gets its one item and only what they leave (nothing)
+    assert parts_line(out) == {"inbox": (20, 20, True), "verify": (19, 19, True), "upkeep": (1, 1, True)}
 
 
 def test_the_verify_part_is_a_floor_even_when_the_inbox_is_far_larger(tmp_path):
@@ -905,12 +858,13 @@ def test_due_lines_are_not_forced_the_oldest_come_first_and_an_unshown_one_does_
     ids = listed_lines(out)
     assert len(ids) == 10 and parts_line(out)["inbox"] == (10, 10, False)
     assert ids == [f"{0xfff000 - i:06x}" for i in range(10)]  # by date (ids run the other way), only due lines, 2 left out
-    code, text, err = sb(root, "sleep", "done", "showed ten due lines, settled none")
+    assert sb(root, "inbox", "resolve", ids[-1], "--drop")[0] == 0  # the last shown: the sleeper went past the nine before (F8)
+    code, text, err = sb(root, "sleep", "done", "showed ten due lines, settled the last")
     assert code == 0, err
-    assert "10 expired" in text  # a due line expires once a plan showed it and nobody booked it
+    assert "9 expired" in text  # a due line expires once a plan showed it and the sleeper settled a line after it
     left_open = {r[0] for r in inbox.open_lines(Vault(root))}
     assert {f"{0xfff000 - i:06x}" for i in (10, 11)} <= left_open  # the two due lines the plan did not show wait
-    assert {r[0] for r in inbox.expired(Vault(root))} == set(ids)
+    assert {r[0] for r in inbox.expired(Vault(root))} == set(ids[:-1])
 
 
 def test_a_line_that_was_not_shown_is_shown_in_the_next_sleep(tmp_path):
@@ -941,7 +895,7 @@ def test_rooms_beyond_b_max_are_cut_and_the_plan_takes_b_max(tmp_path, monkeypat
     root = world(tmp_path, inbox=30, verify=30, forget=30, log=[old(30, 0)])  # a finished plan of 30: C = 30, cut to 20
     out = plan(root)
     assert header(out)[:2] == (20, 20)
-    assert parts_line(out) == {"inbox": (7, 7, True), "verify": (7, 7, True), "upkeep": (6, 6, True)}
+    assert parts_line(out) == {"inbox": (10, 10, True), "verify": (9, 9, True), "upkeep": (1, 1, True)}  # forget: what is left
 
 
 def test_a_week_with_an_unfinished_plan_shares_the_plan_fairly_and_gives_verify_no_more(tmp_path):
@@ -949,7 +903,7 @@ def test_a_week_with_an_unfinished_plan_shares_the_plan_fairly_and_gives_verify_
     root = world(tmp_path, inbox=60, verify=60, forget=60, log=rows)
     out = plan(root)
     assert header(out)[:2] == (40, 40)  # one weak sleep does not shrink the plan
-    assert parts_line(out) == {"inbox": (14, 14, True), "verify": (13, 13, True), "upkeep": (13, 13, True)}
+    assert parts_line(out) == {"inbox": (20, 20, True), "verify": (19, 19, True), "upkeep": (1, 1, True)}  # forget: what is left
 
 
 def test_a_note_up_for_forgetting_is_not_verified_in_the_same_plan(tmp_path, monkeypatch):
@@ -958,8 +912,8 @@ def test_a_note_up_for_forgetting_is_not_verified_in_the_same_plan(tmp_path, mon
     for i in range(3):  # unchecked and long unused: on the verify list and a forget candidate
         mkn(root, f"d{i}", 100 + i, created="2025-10-04", updated="2025-10-04")
     out = plan(root)
-    assert header(out)[:2] == (6, 6) and listed_forget(out) == ["d0", "d1"]
-    assert not set(listed_verify(out)) & {"d0", "d1"}  # a note up for forgetting is not verified in the same plan
+    assert header(out)[:2] == (6, 6) and listed_forget(out) == ["d0"]  # forget takes what inbox and verify leave: its one item
+    assert not set(listed_verify(out)) & {"d0"}  # a note up for forgetting is not verified in the same plan
 
 
 def test_verify_lists_the_oldest_change_first(tmp_path):
@@ -982,11 +936,11 @@ def test_verify_lists_changed_notes_before_new_ones_of_the_same_day(tmp_path):
 # ---- 18. upkeep: forget and condense -----------------------------------------------------------------------------
 
 def test_upkeep_splits_by_the_queue_shares_a_pair_costs_two(tmp_path):
-    # part 6; forget 6 and 3 pairs (6 items): shares of 3 and 3 items: 3 candidates and 1 pair (cost 2), the rest to forget
+    # part 6; forget 6 and 3 pairs (6 items): the pairs come first, keeping one item for forget (2 pairs), forget the rest
     root = world(tmp_path, inbox=1, verify=1, forget=6, pairs=3, log=limited(upkeep=6))
     out = plan(root)
     assert parts_line(out)["upkeep"] == (6, 6, False)
-    assert listed_forget(out) == [f"f{i:02d}" for i in range(4)] and listed_pairs(out) == [("e00a", "e00b")]
+    assert listed_forget(out) == ["f00", "f01"] and len(listed_pairs(out)) == 2
 
 
 def test_upkeep_gives_a_pair_heavy_queue_its_pairs(tmp_path):
@@ -1024,10 +978,10 @@ def test_upkeep_that_is_not_learned_shares_the_pool_by_its_queue(tmp_path):
 
 # ---- 19. verify (b) only gets what is left under the total --------------------------------------------------------
 
-def test_verify_b_takes_ten_of_the_most_active_when_the_total_has_room(tmp_path):
+def test_verify_b_takes_the_notes_to_check_again_while_the_total_has_room(tmp_path):
     root = world(tmp_path, inbox=3, verify=2, active=12)
     out = plan(root)
-    assert header(out)[:2] == (15, 40) and len(listed_hot(out)) == 10 and sizes(out) == {"inbox": 3, "verify": 2, "upkeep": 0}
+    assert header(out)[:2] == (17, 40) and len(listed_hot(out)) == 12 and sizes(out) == {"inbox": 3, "verify": 2, "upkeep": 0}
 
 
 def test_verify_b_gets_only_the_room_under_the_total(tmp_path, monkeypatch):
@@ -1056,15 +1010,16 @@ def test_the_most_active_notes_are_done_only_once_verified(tmp_path):
     root = world(tmp_path, inbox=3, verify=2, active=12)
     sb(root, "sleep", "begin")
     out = plan(root)
-    assert len(listed_hot(out)) == 10
+    assert len(listed_hot(out)) == 12
     for i in listed_lines(out):
         sb(root, "inbox", "resolve", i, "--drop")
-    sb(root, "sleep", "verified", *listed_verify(out), "--via", via(root, *listed_verify(out)))
-    sb(root, "sleep", "done", "settled all but the ten most active")
+    for s in listed_verify(out):
+        assert sb(root, "sleep", "verified", s, "--via", via(root, s))[0] == 0
+    sb(root, "sleep", "done", "settled all but the twelve to check again")
     r = last_row(root)
-    assert r[8:11] == ["15", "10", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["10", "10"]  # left until verified (fixA review 5)
+    assert r[8:11] == ["17", "12", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["12", "12"]  # left until verified (fixA review 5)
     p = usage.week_parts(Vault(root))[-1]
-    assert p["verify"] == (12, 2) and usage.total(r) == (5, 0)  # not done; the total learned from the other work, as before
+    assert p["verify"] == (14, 2) and usage.total(r) == (5, 0)  # not done; the total learned from the other work, as before
 
 
 def test_the_header_shows_the_room_and_marks_the_shared_parts(tmp_path):
@@ -1092,7 +1047,7 @@ def test_the_total_is_split_between_the_demands_by_water_filling(tmp_path):
     root = world(tmp_path, inbox=10, verify=50, forget=10, log=limited(inbox=6))  # demands 6, 50, 10 of C = 40
     out = plan(root)
     assert header(out)[:2] == (40, 40)
-    assert parts_line(out) == {"inbox": (6, 6, False), "verify": (24, 24, True), "upkeep": (10, 10, True)}
+    assert parts_line(out) == {"inbox": (6, 6, False), "verify": (33, 33, True), "upkeep": (1, 1, True)}  # forget: what is left
 
 
 def test_a_shared_part_with_a_dried_up_queue_logs_the_pool_so_it_is_not_learned(tmp_path):
@@ -1753,7 +1708,6 @@ def test_rows_without_valid_queues_are_no_history(tmp_path):
     assert grown(root) == [] and warned(root) == []
 
 
-
 def test_a_queue_longer_than_what_the_last_sleep_did_warns_even_at_the_part_budget(tmp_path):
     root = init_vault(tmp_path)
     mkn(root, "n", 1)
@@ -1890,75 +1844,38 @@ def test_a_plan_where_everything_fits_holds_nothing_and_a_second_plan_does_not_c
     assert last_row(root)[23:26] == ["0", "0", "0"]
 
 
-# ---- F, the threshold of a due sleep: no ratchet -------------------------------------------------------------------
+# ---- the plan size is the threshold of a due sleep (F1), with no floor from the best sleep of the week (F2) -------
 
-def total_of(root, *rows):
-    write_log(root, "sleep.tsv", *rows)
-    return usage.total_budget(Vault(root))
-
-
-def test_f_a_finished_full_plan_never_lifts_f_above_b0_whatever_was_held(root):
-    """A due sleep always has a full plan, mostly with a few items held: growing F there would raise the threshold at
-    every sleep (the ratchet). In 0.3.8 rows a finished plan lifts F only back up to B0."""
-    for held in ((0, 0, 0), (0, 1, 0), (2, 0, 0), (0, 0, 4), (9, 9, 9)):
-        assert total_of(root, row(total=(40, 0), held=held)) == 40, held
-        assert total_of(root, row(total=(40, 4), held=held)) == 40, held  # exactly a tenth left is finished as well
-    assert total_of(root, row(total=(60, 7), held=(0, 0, 0))) == 40  # even an unfinished plan above B0 that did 53 stays at B0
+def test_the_threshold_of_a_due_sleep_is_the_plan_size_and_comes_back_with_it(root):
+    """F1: one learned size, not a threshold of its own that fell after a weak phase and stayed down. A finished full plan
+    probes a quarter more; a full plan of work then makes a sleep due, less with the time since the last sleep."""
+    write_log(root, "sleep.tsv", row(stamp=f"{ago(1)}T12:00", total=(40, 0), held=(0, 5, 0)))
+    v = Vault(root)
+    assert usage.plan_size(v) == usage.due_size(v) == 50
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 43}) == "sleep due: 43 items waiting (inbox 43)"  # 50 * 6/7 = 42.9
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 42}) is None
 
 
-def test_f_without_held_fields_is_the_rule_of_0_3_6(root):
-    assert total_of(root, row(total=(40, 0))) == 50  # a row of 23 fields
-    assert total_of(root, row(total=(40, 0), held=("", "", ""))) == 50  # empty fields
-    assert total_of(root, old(40, 0)) == 50 and total_of(root, old(40, 0, 2)) == 50  # rows of 10 and 11 fields
-    assert total_of(root, row(total=(40, 0)), row(total=(50, 0))) == 62  # two old rows climb like 0.3.6
+def test_the_best_sleep_of_the_week_is_no_floor_of_the_plan(root):
+    """F2: a strong sleep, then failures on two days: the plan follows the failures, though the week's best did 60."""
+    write_log(root, "sleep.tsv", row(stamp=f"{ago(3)}T12:00", total=(60, 0), held=(0, 9, 0)),
+              row(stamp=f"{ago(2)}T12:00", total=(60, 38), held=(0, 0, 0)), row(stamp=f"{ago(1)}T12:00", total=(60, 40), held=(0, 0, 0)))
+    v = Vault(root)
+    assert usage.demonstrated(v) == 60 and usage.plan_size(v) == 22  # the most the two failed days got done
 
 
-def test_f_still_falls_after_work_was_left_to_what_was_done_whatever_was_held(root):
-    assert total_of(root, row(total=(40, 20), held=(0, 0, 0))) == 20
-    assert total_of(root, row(total=(40, 20), held=(5, 5, 5))) == 20  # held work does not soften the fall
-    assert total_of(root, row(total=(40, 40), held=(9, 9, 9))) == usage.B_MIN
-    assert total_of(root, row(total=(40, 5), held=(0, 0, 0))) == 35
-
-
-def test_f_a_plan_that_did_not_fill_the_threshold_says_nothing_whatever_was_held(root):
-    assert total_of(root, row(total=(30, 0), held=(0, 9, 0))) == 40
-    assert total_of(root, row(total=(30, 20), held=(0, 9, 0))) == 40
-
-
-def test_f_after_a_fall_finished_plans_lift_it_back_towards_b0_and_never_beyond(root):
-    fall = row(stamp="2026-11-01T12:00", total=(40, 20), held=(0, 0, 0))  # F = 20, the limit 40
-    for held in ((0, 0, 0), (3, 0, 0)):  # held makes no difference to F
-        assert total_of(root, fall, row(stamp="2026-11-02T12:00", total=(20, 0), held=held)) == 25  # a quarter, halfway to 40: 25
-    rows, got = [fall], []
-    for i in range(12):
-        rows.append(row(stamp=f"2026-11-{2 + i:02d}T12:00", total=(got[-1] if got else 20, 0), held=(0, 0, 0)))
-        got.append(total_of(root, *rows))
-    assert got[0] == 25 and got == sorted(got) and max(got) <= usage.B0 and got[-1] >= 38, got
-
-
-def test_f_stays_within_b_min_and_b_max(root, monkeypatch):
-    monkeypatch.setattr(usage, "B_MAX", 50)
-    assert total_of(root, row(total=(40, 0)), row(total=(50, 0))) == 50  # old rows climb like 0.3.6: 62 cut to 50
-    assert total_of(root, row(total=(40, 40), held=(1, 0, 0))) == usage.B_MIN
-
-
-def test_step_without_grow_keeps_the_budget_of_a_finished_plan_and_still_falls():
-    assert usage.step(40, None, 40, 4, 0, 10, grow=False) == (40, None)  # finished, no growth
-    assert usage.step(40, None, 40, 4, 0, 10) == (50, None)
-    assert usage.step(40, None, 40, 5, 0, 10, grow=False) == (35, 40)  # unfinished: the fall is the same
-
-
-@pytest.mark.parametrize("held", [(0, 0, 0), (0, 3, 0)])
-def test_no_ratchet_a_diligent_sleeper_whose_plans_take_all_keeps_f_over_many_sleeps(root, held):
-    """Plans always as large as F and always finished: F is the same after each of 15 sleeps, held work or not (0.3.7 grew it
-    to 200)."""
-    rows, got, f = [], [], usage.B0
-    for i in range(15):
-        rows.append(row(stamp=f"2026-10-{i + 1:02d}T12:00", total=(f, 0), held=held))
-        f = total_of(root, *rows)
-        got.append(f)
-    assert got == [40] * 15
-    assert usage.budget(Vault(root)) == 40 + sum(held)  # C: D is the plan of 40, and the finished plan takes what it held
+def test_after_many_failed_probes_the_next_probe_comes_within_a_week_of_sleeps():
+    """F2: each failed probe doubles the confirmations the next needs, but never beyond the sleeps of a week, so a sleeper
+    who got better is probed again within about a week (one sleep a day here: at most eight days between probes)."""
+    obs, probes, d0 = [], [], date(2026, 1, 1)
+    for k in range(120):
+        lim = usage.learn_limit(obs, 40, 10, whole=True)
+        if lim > 40:  # a probe: this sleeper fails above 40
+            probes.append(k)
+            obs.append((d0 + timedelta(days=k), lim, 20, True, True))
+        else:
+            obs.append((d0 + timedelta(days=k), lim, lim, False, True))
+    assert len(probes) > 10 and max(b - a for a, b in zip(probes, probes[1:])) <= 8, probes
 
 
 def test_no_ratchet_in_real_sleeps_that_finish_a_full_plan_each_day(tmp_path, monkeypatch):
@@ -1975,10 +1892,10 @@ def test_no_ratchet_in_real_sleeps_that_finish_a_full_plan_each_day(tmp_path, mo
             assert sb(root, "inbox", "resolve", i, "--drop")[0] == 0
         assert sb(root, "sleep", "done", "all settled")[0] == 0
         assert last_row(root)[8:11] == ["6", "0", "0"] and last_row(root)[23:26] == ["0", "0", "0"], k
-        assert (usage.total_budget(Vault(root)), usage.budget(Vault(root))) == (6, 6), k
+        assert (usage.plan_size(Vault(root)), usage.plan_size(Vault(root))) == (6, 6), k
 
 
-def test_real_sleeps_that_hold_work_back_lift_the_capacity_not_f(tmp_path, monkeypatch):
+def test_real_sleeps_that_finish_a_full_plan_with_work_held_lift_the_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "B0", 6)
     monkeypatch.setattr(usage, "B_MIN", 1)
     root = world(tmp_path, inbox=9)
@@ -1990,10 +1907,10 @@ def test_real_sleeps_that_hold_work_back_lift_the_capacity_not_f(tmp_path, monke
     assert sb(root, "sleep", "done", "six of nine")[0] == 0
     assert last_row(root)[23:26] == ["3", "0", "0"]
     v = Vault(root)
-    assert usage.total_budget(v) == 6 and usage.budgets(v) == ({}, 9)  # F stays at B0; C: the finished plan of 6 and the 3 it held
+    assert usage.plan_size(v) == 8 and usage.budgets(v) == ({}, 8)  # a finished full plan probes a quarter more (F1)
 
 
-# ---- C = max(F, D, H) ----------------------------------------------------------------------------------------------
+# ---- D, what sleeps of the week showed (`demonstrated`, no floor of the plan since F2) ------------------------------
 
 def test_c_d_counts_a_finished_plan_with_its_size_and_an_unfinished_one_with_what_was_done(root):
     assert demo(root, sl(5, 45, 4)) == 45 and demo(root, sl(5, 45, 5)) == 40  # a tenth of 45 is 4.5: 4 is finished, 5 not
@@ -2002,64 +1919,24 @@ def test_c_d_counts_a_finished_plan_with_its_size_and_an_unfinished_one_with_wha
     assert demo(root, row(stamp="2026-11-05T12:00", total=(45, 4), held=(0, 0, 0))) == 45  # also from a row of 26 fields
 
 
-def test_c_h_is_the_plan_of_the_latest_sleep_when_it_left_more_than_a_tenth(root):
-    write_log(root, "sleep.tsv", row(total=(60, 7), held=(0, 0, 0)))  # 7 of 60 is more than a tenth (6): F stays B0, D = 53, H = 60
-    v = Vault(root)
-    assert (usage.total_budget(v), usage.demonstrated(v), usage.budget(v)) == (40, 53, 60)
-    write_log(root, "sleep.tsv", row(total=(60, 6), held=(0, 0, 0)))  # exactly a tenth: finished, no H; D = 60, F holds (nothing held)
-    v = Vault(root)
-    assert (usage.total_budget(v), usage.demonstrated(v), usage.budget(v)) == (40, 60, 60)
-
-
-def test_c_h_looks_at_the_latest_sleep_by_time_not_the_last_appended(root):
-    late_weak = row(stamp="2026-11-05T12:00", total=(60, 30), held=(0, 0, 0))
-    early_small = row(stamp="2026-11-02T12:00", total=(10, 0), held=(0, 0, 0))
-    write_log(root, "sleep.tsv", late_weak, early_small)  # appended in the other order: the weak one is the latest
-    v = Vault(root)
-    assert (usage.total_budget(v), usage.demonstrated(v), usage.budget(v)) == (30, 30, 60)  # H = 60; the last appended would give 30
-
-
-def test_c_h_does_not_hold_after_a_later_finished_sleep(root):
-    weak = row(stamp="2026-11-02T12:00", total=(60, 30), held=(0, 0, 0))  # H = 60 right after it
-    assert (write_log(root, "sleep.tsv", weak), usage.budget(Vault(root)))[1] == 60
-    good = row(stamp="2026-11-03T12:00", total=(10, 0), held=(0, 0, 0))  # a small finished plan after it: H is gone
-    write_log(root, "sleep.tsv", weak, good)
-    v = Vault(root)
-    assert usage.total_budget(v) == 30 and usage.demonstrated(v) == 30 and usage.budget(v) == 30
-
-
-def test_c_is_capped_at_the_larger_of_b_max_and_f(root, monkeypatch):
-    write_log(root, "sleep.tsv", old(300, 150))  # F = 150, D = 150, H = 300: cut to B_MAX
-    assert usage.budget(Vault(root)) == 200
-    monkeypatch.setattr(usage, "B_MAX", 100)
-    assert usage.budget(Vault(root)) == 100  # F is cut to 100 too
-    monkeypatch.setattr(usage, "B0", 300)  # a start value above B_MAX: F stands, so does C = F
-    write_log(root, "sleep.tsv")
-    assert usage.budget(Vault(root)) == 300
-    write_log(root, "sleep.tsv", old(250, 100))  # F falls to 100 (the bounds of 0.3.6), H = 250 is cut to it
-    assert (usage.total_budget(Vault(root)), usage.budget(Vault(root))) == (100, 100)
-
-
-def test_c_does_not_enter_the_threshold_of_a_due_sleep(tmp_path):
-    """A sleep is due from F, which fell to 10 after a plan of 40 that left 30 (less as time passes); C is 40 (H)."""
+def test_after_a_weak_sleep_the_next_is_due_sooner_and_the_plan_stays(tmp_path):
+    """A plan of 40 that got 10 done: the next sleep is due at what a sleep was shown to get done (`managed`), 10, less as
+    time passes; the plan itself stays at 40 (one weak sleep sets nothing)."""
     root = init_vault(tmp_path)
-    write_log(root, "sleep.tsv", row(stamp=f"{ago(1)}T12:00", total=(40, 30), held=(0, 0, 0)))  # a day ago: 10 * 6/7 = 8.6
+    write_log(root, "sleep.tsv", row(stamp=f"{ago(1)}T12:00", total=(40, 30), inbox=(40, 20, 15), verify=(40, 20, 15),
+                                     upkeep=(40, 0, 0), held=(0, 0, 0)))  # a day ago: 10 * 6/7 = 8.6
     assert usage.sleep_due(Vault(root), 3, 0, TODAY, {"inbox": 9}) == "sleep due: 9 items waiting (inbox 9)"
     assert usage.sleep_due(Vault(root), 3, 0, TODAY, {"inbox": 8}) is None
-    assert usage.budget(Vault(root)) == 40
+    assert usage.plan_size(Vault(root)) == 40
 
 
-def test_c_gives_the_parts_without_history_and_the_plan_total_the_larger_capacity(tmp_path, monkeypatch):
-    """After a plan of 40 that left 34, F = 6 (B_MIN 1) but C = 40 (H): the parts without a limit share 40, not 6."""
+def test_one_weak_plan_leaves_the_parts_without_history_the_whole_total(tmp_path, monkeypatch):
+    """After a plan of 40 that left 34 (B_MIN 1) the parts without a limit share 40, not 6."""
     monkeypatch.setattr(usage, "B_MIN", 1)
     root = world(tmp_path, inbox=20, verify=20)
-    write_log(root, "sleep.tsv", row(total=(40, 34), held=(0, 0, 0)))  # F = 6, H = 40
+    write_log(root, "sleep.tsv", row(total=(40, 34), held=(0, 0, 0)))  # one weak plan: the total stays 40
     out = plan(root)
-    assert usage.total_budget(Vault(root)) == 6 and header(out)[:2] == (40, 40)  # the plan total is C
+    assert usage.plan_size(Vault(root)) == 40 and header(out)[:2] == (40, 40)
     assert sizes(out) == {"inbox": 20, "verify": 20, "upkeep": 0}  # the shared 40 fits both queues
 
 
-def test_c_a_finished_plan_takes_the_work_it_held_back_with_it(root):
-    write_log(root, "sleep.tsv", row(total=(40, 0), held=(0, 5, 3)))  # a finished plan of 40, and 8 items found no room in it
-    v = Vault(root)
-    assert (usage.total_budget(v), usage.demonstrated(v), usage.budget(v)) == (40, 40, 48)  # F stays at B0; C: 40 + 8

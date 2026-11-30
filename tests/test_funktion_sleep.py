@@ -14,6 +14,7 @@ import scientific_brain
 from scientific_brain import links, sleep, usage
 from scientific_brain.vault import Vault
 
+
 TODAY = date(2026, 11, 8)
 
 
@@ -126,27 +127,28 @@ def test_a_future_seed_row_does_not_hide_an_earlier_valid_seed(tmp_path):
 
 # ---- S4: only a full plan teaches the budget ----------------------------------------------------------------------
 
-def entry(planned, left):
-    return ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "summary", planned, left]
+def entry(planned, left, day=1):
+    return [f"2026-11-{day:02d}T12:00", 0, 0, 0, 0, 0, 0, "summary", planned, left]
 
 
 def test_a_small_plan_left_undone_does_not_throttle_the_budget(tmp_path):
     root = init_vault(tmp_path)
     write_log(root, "sleep.tsv", entry(5, 1))  # a plan of five, one left: says nothing about a budget of 40
-    assert usage.total_budget(Vault(root)) == 40 and usage.budget(Vault(root)) == 40
-    write_log(root, "sleep.tsv", entry(40, 30))  # a full plan with three quarters left does: F falls to 10 ...
-    assert usage.total_budget(Vault(root)) == 10
-    assert usage.budget(Vault(root)) == 40  # ... but the next plan is not smaller than the one that left work (H)
+    assert usage.plan_size(Vault(root)) == 40
+    write_log(root, "sleep.tsv", entry(40, 30))  # a full plan with three quarters left, on one day: nothing yet (F1, F2)
+    assert usage.plan_size(Vault(root)) == 40
+    write_log(root, "sleep.tsv", entry(40, 30), entry(40, 30, 2))  # on two days: the plan is what was done
+    assert usage.plan_size(Vault(root)) == 10
 
 
 def test_a_crash_to_the_floor_recovers_within_a_few_full_sleeps(tmp_path):
     root = init_vault(tmp_path)
-    rows, got = [entry(40, 40), entry(10, 9)], []  # at the floor, one of ten done: no limit of 10 may hold it there
-    for _ in range(6):
+    rows, got = [entry(40, 39), entry(40, 39, 2)], []  # one of 40 done on two days: the floor; no limit of 10 may hold it there
+    for d in range(3, 9):
         write_log(root, "sleep.tsv", *rows)
-        b = usage.budget(Vault(root))
+        b = usage.plan_size(Vault(root))
         got.append(b)
-        rows.append(entry(b, 0))
+        rows.append(entry(b, 0, d))
     assert got[0] == 10 and got[-1] >= 30, got
 
 
@@ -280,7 +282,7 @@ def test_unverifiable_notes_do_not_starve_the_older_ones(tmp_path, monkeypatch):
         add_note(v, f"claim-{k:02d}", title=f"Claim {k} uniqueword{k}x", cue=f"claim cue word{k}y", gist=f"Gist: word{k}z measured.",
                  extra={"created": f"2026-10-{10 + k:02d}", "updated": f"2026-10-{10 + k:02d}"})
     monkeypatch.setattr(usage, "B0", 10)  # small plans: with a log of a plan left undone H would hold the capacity at that plan
-    assert usage.budget(Vault(v)) == 10
+    assert usage.plan_size(Vault(v)) == 10
     seen = set()
     for d in range(2):
         at(monkeypatch, TODAY + timedelta(days=d))

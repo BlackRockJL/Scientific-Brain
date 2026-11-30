@@ -4,6 +4,9 @@ from datetime import date
 
 import pytest
 from helpers import add_note, make_vault, sb, via
+from pathlib import Path
+from scientific_brain.vault import Vault
+
 
 TODAY = date(2026, 11, 8)
 
@@ -48,6 +51,8 @@ def test_review_and_stats_agree_through_import_edit_sleep_and_parking(tmp_path):
 
     # an edit after the import puts exactly that note back into verify, in both reports
     append(v / "notes" / "imp" / "imported-03.md")
+    q = v / "notes" / "imp" / "imported-03.md"  # the edit names a source, which the check can then name (F7)
+    q.write_text(q.read_text(encoding="utf-8").replace("type: concept\n", "type: concept\nsources: [src/ftcs.py]\n", 1), encoding="utf-8")
     waiting, parked, never, accepted2 = upkeep(v)
     assert waiting == stats_verify(v) == 1 and accepted2 == accepted - 1
 

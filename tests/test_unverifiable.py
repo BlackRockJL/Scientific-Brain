@@ -10,6 +10,7 @@ from scientific_brain import sleep, usage
 from scientific_brain.cli import main
 from scientific_brain.vault import SbError, Vault
 
+
 TODAY = date(2026, 11, 8)
 OUT = "{} parked as unverifiable; it returns when changed or after its rest"
 OFF_LIST = "{} is not on this sleep's verify list"
@@ -754,7 +755,7 @@ def test_the_plan_lists_a_parked_note_neither_as_new_nor_as_active(tmp_path):
     park_rows(root, (TODAY, "parked-note"))
     out = sb(root, "sleep", "plan")[1]
     section = out.split("## 4.")[1].split("## 5.")[0]
-    assert section.startswith(" Verify: 2 new or changed, 0 most active")
+    assert section.startswith(" Verify: 2 new or changed, 0 to check again")
     assert sorted(verify_slugs(section)) == ["open-a", "open-b"] and "touched: 2 of 40" in out
 
 
@@ -765,7 +766,7 @@ def test_a_checked_parked_note_is_not_among_the_most_active_either(tmp_path):
     assert sorted(verify_slugs(verify_section(root))) == ["n1", "n2", "n3"]  # all three are the most active
     park_rows(root, (TODAY, "n2"))
     section = verify_section(root)
-    assert section.startswith(" Verify: 0 new or changed, 2 most active") and sorted(verify_slugs(section)) == ["n1", "n3"]
+    assert section.startswith(" Verify: 0 new or changed, 2 to check again") and sorted(verify_slugs(section)) == ["n1", "n3"]
 
 
 def test_a_changed_parked_note_is_planned_again(tmp_path):
@@ -862,8 +863,7 @@ def test_a_note_parked_and_then_verified_counts_as_verified(tmp_path):
     """Parked is only counted while the note is not verified: a verified one is a normal item."""
     root = planned(tmp_path, "n1")
     mark(root, "n1")
-    mk(root, "nb")  # a neighbour to check against, after the plan
-    assert sb(root, "sleep", "verified", "n1", "--via", "nb")[0] == 0
+    assert sb(root, "sleep", "verified", "n1", "--via", via(root, "n1"))[0] == 0
     assert left(root) == (1, 0, 0)
 
 
@@ -909,8 +909,7 @@ def test_a_mixed_sleep_parked_verified_and_open(tmp_path, monkeypatch):
     code, out, _ = sb(root, "sleep", "done", "mixed")
     assert code == 0 and "2 of 3 planned items left undone" in out and "1 parked as unverifiable" in out
     assert sleep_rows(root)[-1][8:11] == ["3", "2", "1"]
-    assert usage.total_budget(Vault(root)) == 1  # the parked note still filled the plan of 4: one of 3 done sets the threshold
-    assert usage.budget(Vault(root)) == 3  # the capacity: H, the plan of 3 that left work
+    assert usage.plan_size(Vault(root)) == 4  # one weak sleep sets nothing (F1: no threshold of its own that falls)
     assert parked(root) == {"m1"}
 
 
@@ -944,14 +943,14 @@ def test_five_sleeps_that_only_park_leave_the_budget_where_it_is(tmp_path, monke
                 mk(root, f"w{3 * k + i}", 3 * k + i)
         out = one_sleep(root, monkeypatch, TODAY + timedelta(k), "all")
         assert sleep_rows(root)[-1][8:11] == ["0", "0", "3"] and "3 parked as unverifiable" in out and "left undone" not in out, k
-        assert usage.budget(v) == 3, k
+        assert usage.plan_size(v) == 3, k
 
 
 def test_the_same_sleeps_without_parking_pull_the_budget_down(tmp_path, monkeypatch, small_budget):
-    """Control: the open notes count as left and the threshold falls to its floor; the capacity stays at the plan (H)."""
+    """Control: the open notes count as left (a sleep that did nothing teaches no smaller plan, `usage.learn_limit`)."""
     root = vault_with(tmp_path, "u1", "u2", "u3")
     one_sleep(root, monkeypatch, TODAY, [])
-    assert sleep_rows(root)[-1][8:11] == ["3", "3", "0"] and usage.total_budget(Vault(root)) == 1 and usage.budget(Vault(root)) == 3
+    assert sleep_rows(root)[-1][8:11] == ["3", "3", "0"] and usage.plan_size(Vault(root)) == 3
 
 
 def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeypatch, small_budget):
@@ -961,19 +960,16 @@ def test_a_note_the_agent_lacked_time_for_still_counts_as_left(tmp_path, monkeyp
     out = one_sleep(root, monkeypatch, TODAY, ["u1", "u2"])
     assert "1 of 1 planned items left undone" in out and "2 parked as unverifiable" in out
     assert sleep_rows(root)[-1][8:11] == ["1", "1", "2"]
-    assert usage.budget(Vault(root)) == 1
+    assert usage.plan_size(Vault(root)) == 3  # one weak day sets nothing (F1, F2)
 
 
 def test_parking_cannot_hide_an_unfinished_full_plan(tmp_path, monkeypatch):
-    """A plan of 15 with 3 parked and 9 of 12 left open is a full plan left unfinished: the budget falls to what was
-    done (3, floored at B_MIN), as a plan of 12 below a budget of 15 would otherwise say nothing. The capacity holds at the
-    plan of 12 that left work (H)."""
+    """A plan of 15 with 3 parked and 9 of 12 left open, on two days, is a plan left unfinished: the plan falls to what was
+    done (3, floored at B_MIN), though a list of 12 is below the plan of 15."""
     monkeypatch.setattr(usage, "B0", 15)
     root = vault_with(tmp_path)
-    write_log(root, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 9, 3])
-    assert usage.total_budget(Vault(root)) == usage.B_MIN and usage.budget(Vault(root)) == 12
-    write_log(root, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 0, 3])
-    assert usage.budget(Vault(root)) == round(usage.B0 * 1.25)
+    write_log(root, "sleep.tsv", ["2026-11-01T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 9, 3], ["2026-11-02T12:00", 0, 0, 0, 0, 0, 0, "s", 12, 9, 3])
+    assert usage.plan_size(Vault(root)) == usage.B_MIN
 
 
 def test_parked_notes_stay_out_of_the_next_plans_size(tmp_path, monkeypatch, small_budget):

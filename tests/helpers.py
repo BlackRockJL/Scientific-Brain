@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from scientific_brain.cli import main
+from scientific_brain.vault import Vault
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "vault"
 
@@ -71,5 +72,31 @@ def write_log(vault, name, *rows):
 
 
 def via(vault, *slugs) -> str:
-    """A neighbour to name in `sb sleep verified --via`: the first note in notes/ that is not among slugs."""
-    return next(p.stem for p in sorted((Path(vault) / "notes").rglob("*.md")) if p.stem not in slugs)
+    """What `sb sleep verified --via` may name for slugs since F7: an entry of a note's sources, a neighbour the running
+    sleep's plan listed under it, or before a plan a note it links to or that links to it; the first that fits all of
+    slugs, else one that fits the first, else a note outside slugs (which sb refuses)."""
+    vt = Vault(Path(vault))
+    try:
+        marker = (vt.sb_dir / "sleeping").read_text(encoding="utf-8").split("\n")
+    except OSError:
+        marker = []
+    planned = any(ln.startswith("planday\t") for ln in marker)
+    notes = {}
+    for rel in vt.scan("notes"):
+        try:
+            notes[rel.rsplit("/", 1)[1][:-3]] = vt.read(rel)
+        except Exception:  # a broken note is skipped, as sb skips it
+            pass
+
+    def fits(s):
+        n = notes.get(s)
+        out = [x for x in (n.get("sources") or []) if x and x != "TODO"] if n else []
+        if planned:
+            out += [ln.split("\t")[1].partition("|")[2] for ln in marker
+                    if ln.startswith("via\t") and ln.split("\t")[1].partition("|")[0] == s]
+        elif n:
+            out += sorted(n.targets) + sorted(o for o, m in notes.items() if s in m.targets)
+        return out
+    ways = [fits(s) for s in slugs if s in notes] or [[]]
+    common = [x for x in ways[0] if all(x in w for w in ways[1:])]
+    return (common or ways[0] or sorted(set(notes) - set(slugs)) or ["none"])[0]

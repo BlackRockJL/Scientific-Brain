@@ -141,7 +141,8 @@ def test_reconsolidate_chain_wrong_note_returns_through_verify(tmp_path, at):
     changed, _ = verify_slugs(plan)
     assert sorted(changed) == ["cfl-limit", "scheme-choice"]  # old-grid is not among the changed ones
     assert section(plan, 4).count("(changed)") == 2  # both had a snapshot row: edited, not new
-    ok(v, "sleep", "verified", "cfl-limit", "scheme-choice", "--via", via(v, "cfl-limit", "scheme-choice"))
+    for s in ("cfl-limit", "scheme-choice"):  # each against its own source or plan neighbour (F7)
+        ok(v, "sleep", "verified", s, "--via", via(v, s))
     assert "slept 2026-11-06" in ok(v, "sleep", "done", "rechecked the two reopened notes")
     for s, p in (("cfl-limit", "heat"), ("scheme-choice", "heat")):
         assert f"verified: 2026-11-06" in read(v, f"notes/{p}/{s}.md")
@@ -356,7 +357,8 @@ def test_logs_of_older_versions_give_the_same_numbers_and_are_rewritten_by_the_n
         ok(v, "sleep", "begin")
         changed, _ = verify_slugs(ok(v, "sleep", "plan"))
         assert sorted(changed) == ["cell-grid", "late-note"]
-        ok(v, "sleep", "verified", *changed, "--via", via(v, *changed))
+        for s in changed:  # each against its own source or plan neighbour (F7)
+            ok(v, "sleep", "verified", s, "--via", via(v, s))
     outs = [ok(v, "sleep", "done", "second sleep") for v in (new, oldv)]
     assert outs[0] == outs[1]
     assert hashes(new) == hashes(oldv)
@@ -712,14 +714,14 @@ def test_inbox_lines_are_closed_one_by_one_and_expire_only_when_due_and_shown(tm
     assert [ln.split("  ")[0] for ln in ok(v, "inbox").splitlines()] == [ids["feldspar"]] and ok(v, "inbox", "--expired").startswith("(no")
     ok(v, "sleep", "begin")
     assert plan_lines(ok(v, "sleep", "plan")) == {ids["feldspar"]: (31, True)}
-    assert "1 expired" in ok(v, "sleep", "done", "the due line was shown and left open")
-    assert ok(v, "inbox") == "(no open inbox lines)\n" and ids["feldspar"] in ok(v, "inbox", "--expired")
+    assert "0 expired" in ok(v, "sleep", "done", "the due line was shown, nothing after it settled")  # F8: it waits
+    assert [ln.split("  ")[0] for ln in ok(v, "inbox").splitlines()] == [ids["feldspar"]]
 
     # every line ended with exactly one last outcome; the log only grew
     assert last_outcomes(v) == {ids["amber"]: "note:n-amber", ids["basalt"]: "dropped", ids["cobalt"]: "note:n-cobalt",
-                                ids["dolomite"]: "note:n-dolomite", ids["emerald"]: "dropped", ids["feldspar"]: "expired"}
+                                ids["dolomite"]: "note:n-dolomite", ids["emerald"]: "dropped", ids["feldspar"]: "wait"}
     assert [r[0] for r in tsv(v, "inbox.tsv")] == list(ids.values()) and [r[4] for r in tsv(v, "inbox.tsv")][0] == texts["amber"]
-    assert [(r[1], r[2], r[6]) for r in tsv(v, "sleep.tsv")] == [("2", "1", "0"), ("1", "1", "2"), ("0", "0", "0"), ("0", "0", "0"), ("0", "0", "1")]
+    assert [(r[1], r[2], r[6]) for r in tsv(v, "sleep.tsv")] == [("2", "1", "0"), ("1", "1", "2"), ("0", "0", "0"), ("0", "0", "0"), ("0", "0", "0")]
 
 
 def tokens(n):

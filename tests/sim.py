@@ -18,13 +18,28 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+import pytest
 from helpers import add_note, init_vault, sb, via, write_log  # via: for the tests that use sim.via
+from helpers import via as helper_via  # `verified` names a loop variable via
 
 from scientific_brain import inbox, usage
 from scientific_brain.sleep import backlog, checked, load as load_notes, parked, snapshot
-from scientific_brain.usage import (PART_COL, PARTS, QUEUE_COL, SLEEP_FIELDS, budget, budgets, demonstrated, digits,
-                                    last_sleep_at, total_budget)
+from scientific_brain.usage import PART_COL, PARTS, QUEUE_COL, SLEEP_FIELDS, digits, last_sleep_at
 from scientific_brain.vault import Vault
+
+
+def due_threshold(v):
+    """sb's threshold of a due sleep (`usage.due_size`), for the record."""
+    return usage.due_size(v)
+
+
+def own(name, v):
+    """sb's own measure `usage.<name>(v)` for the record of a sleep, or None where a release no longer has it: the tests
+    judge the user's goals, these numbers only help to read a failure."""
+    try:
+        return (due_threshold if name == "due_threshold" else getattr(usage, name))(v)
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 PROJECTS = ["heat", "fft", "mag", "damage", "solver", "mesh", "tools", "_general"]
 TYPES = ["finding"] * 9 + ["concept"] * 3 + ["derivation"] * 2 + ["decision"] * 3 + ["question"] * 2 + ["source"] * 2
@@ -65,8 +80,10 @@ class Vocab:
 
 
 def write_note(v, slug, project, typ, title, cue, gist, day, extra=None):
-    """A valid note dated `day` (frontmatter `created` and `updated`)."""
-    ex = {"created": day, "updated": day, **({"ref": f"10.1000/{slug}"} if typ == "source" else {}), **(extra or {})}
+    """A valid note dated `day` (frontmatter `created` and `updated`); every note names a source (`src/ftcs.py`), as a note
+    whose numbers a sleeper can check against something does."""
+    ex = {"created": day, "updated": day, "sources": "[src/ftcs.py]", **({"ref": f"10.1000/{slug}"} if typ == "source" else {}),
+          **(extra or {})}
     return add_note(v, slug, project=project, type=typ, title=title, cue=cue, gist=gist, extra=ex)
 
 
@@ -111,19 +128,31 @@ def archived(v) -> set:
     return {rel.rsplit("/", 1)[1][:-3] for rel in Vault(Path(v)).scan("archive")}
 
 
-def verified(v, slugs):
-    """`sb sleep verified` in batches of 40, each naming a note outside the batch as the neighbour checked against;
-    in a vault of the batch alone one note of it, and for a lone note its first source."""
-    for k in range(0, len(slugs), 40):
-        part = slugs[k:k + 40]
-        others = [p.stem for p in sorted((Path(v) / "notes").rglob("*.md")) if p.stem not in part]
-        if others:
-            run(v, "sleep", "verified", *part, "--via", others[0])
-        elif len(part) > 1:
-            run(v, "sleep", "verified", *part[1:], "--via", part[0])
-            run(v, "sleep", "verified", part[0], "--via", part[1])
-        else:
-            run(v, "sleep", "verified", part[0], "--via", Vault(Path(v)).read(notes_dir(v)[part[0]]).get("sources")[0])
+def verified(v, slugs, *, foreign=False, nbrs=None, stat=None):
+    """`sb sleep verified` in batches of 40, each naming what the notes were checked against: the first entry of their
+    `sources:` (notes with none: one by one, each with a neighbour the plan listed under it, `helpers.via`).
+    foreign: first name a note that is neither a source nor a neighbour the plan gave (nbrs: slug -> neighbours), as a sleeper
+    does that names any note; sb refuses it (stat counts foreign_refused) or takes it (foreign_accepted)."""
+    vault, where, by = Vault(Path(v)), notes_dir(v), {}
+    for s in [s for s in slugs if s in where]:  # a note archived since the list was made is no longer there to check
+        src = [x for x in (vault.read(where[s]).get("sources") or []) if x and x != "TODO"]
+        by.setdefault(src[0] if src else None, []).append(s)
+    for via, group in by.items():
+        for k in range(0, len(group), 40):
+            part = group[k:k + 40]
+            if foreign and stat is not None:
+                near = set().union(*((nbrs or {}).get(s, set()) for s in part))
+                other = [x for x in sorted(where) if x not in part and x not in near]
+                if other:
+                    code, _, _ = sb(v, "sleep", "verified", *part, "--via", other[-1])
+                    stat["foreign_accepted" if code == 0 else "foreign_refused"] += len(part)
+                    if code == 0:
+                        continue
+            if via is not None:
+                run(v, "sleep", "verified", *part, "--via", via)
+                continue
+            for s in part:  # no source: each against a neighbour the plan listed under it (sb refuses any other note)
+                run(v, "sleep", "verified", s, "--via", helper_via(v, s))
 
 
 def title_words(v, slug, rel=None) -> list:
@@ -316,6 +345,23 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
             run(v, "inbox", "resolve", m["id"], "--wait")
             res["waited"] += 1
 
+    # 4. verify, worked before condense and forget: new work first (sleeper.md)
+    items = [(m[1], m[2] != "R=") for ln in sec[4] if (m := re.match(r"^- (\S+) \((new|changed|R=)", ln))]
+    res["verify_listed"] = len(items)
+    ok = []
+    for i, (s, fresh) in enumerate(items, 1):
+        if s not in live:
+            continue
+        if lazy_every and i % lazy_every == 0:
+            res["lazy"] += 1
+        elif fresh and unverifiable_every and i % unverifiable_every == 0:
+            run(v, "sleep", "unverifiable", s, "no source or neighbour states this number")
+            res["parked"] += 1
+        else:
+            ok.append(s)
+    verified(v, ok)
+    res["verified"], res["verified_slugs"] = len(ok), ok
+
     # 2. condense
     for ln in sec[2]:
         if m := re.match(r"^- (\S+) ~ (\S+) \(coverage", ln):
@@ -339,32 +385,15 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
     for i, s in enumerate(cands):
         if s not in live:
             continue
-        if veto_every and i % veto_every == veto_every - 1:
-            run(v, "sleep", "veto", s, f"{' '.join(title_words(v, s))} is needed for the next measurement")
+        if veto_every and i % veto_every == veto_every - 1 and \
+                sb(v, "sleep", "veto", s, f"{' '.join(title_words(v, s))} is needed for the next measurement")[0] == 0:
             res["vetoed"] += 1
             res["vetoed_slugs"].append(s)
-        else:
+        else:  # archived, also where sb refused the veto (vetoed before and not used since: archive or use it)
             run(v, "archive", s, "--why", "faded")
             live.pop(s)
             res["faded"] += 1
             res["archived"].append(s)
-
-    # 4. verify
-    items = [(m[1], m[2] != "R=") for ln in sec[4] if (m := re.match(r"^- (\S+) \((new|changed|R=)", ln))]
-    res["verify_listed"] = len(items)
-    ok = []
-    for i, (s, fresh) in enumerate(items, 1):
-        if s not in live:
-            continue
-        if lazy_every and i % lazy_every == 0:
-            res["lazy"] += 1
-        elif fresh and unverifiable_every and i % unverifiable_every == 0:
-            run(v, "sleep", "unverifiable", s, "no source or neighbour states this number")
-            res["parked"] += 1
-        else:
-            ok.append(s)
-    verified(v, ok)
-    res["verified"], res["verified_slugs"] = len(ok), ok
 
     # 5. dream
     lim = Vault(root).cfg["limits"]["links"]
@@ -395,19 +424,21 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
 HOURS = (9, 11, 14, 17, 21)  # session starts of a day
 SLEEP_MIN = 30  # a sleep takes this many minutes; its end stamps the log, so the gap rule counts from there
 PARTS_HEAD = re.compile(r"parts: inbox (\d+) of (\d+)(?: \(shared\))?, verify (\d+) of (\d+)(?: \(shared\))?, upkeep (\d+) of (\d+)")
-PHASES = ("inbox", "condense", "forget", "verify")
+PHASES = ("inbox", "verify", "condense", "forget")  # the order a sleep works them (sleeper.md)
 
 
 @dataclass
 class Sleeper:
-    """How a sleep goes. cap: items per sleep (a condense pair counts 2), in phase order; skip: phases left out; lazy: share
+    """How a sleep goes. cap: items per sleep (a condense pair counts 2), in phase order (PHASES); skip: phases left out; lazy: share
     of the verify list left open; park: every park-th new note of it is parked as unverifiable; bad: indices of sleeps
     that do one item only; abandon: indices of sleeps that begin and plan, then stop (no `done`).
     cost: units a verify item costs by note type (missing: 1; only against cap). give_up: (threshold, n): a verify list
     longer than threshold gets n items, then verify and the dream stay open; verify_take(list_len, units_left) -> n
     is the free form (list_len counts all lines of section 4). head_blocks: an item dearer than the units left ends
     the phase (else it is skipped). dream: also phase 5 (a pair costs 1; link with link_share, else `unrelated`), only
-    once no listed verify note is open."""
+    once no listed verify note is open. via: "foreign" first names a note that is neither source nor neighbour of the notes it
+    verified (sb must refuse it; the sleeper then names the source). veto_all: vetoes every forgetting candidate with a reason
+    naming the note; where sb refuses a veto it archives the note as faded."""
     name: str
     cap: int | None = None
     skip: tuple = ()
@@ -421,6 +452,8 @@ class Sleeper:
     head_blocks: bool = False
     dream: bool = False
     link_share: float = 0.6
+    via: str = "source"
+    veto_all: bool = False
 
     def take(self, list_len, left) -> int:
         """How many verify items the sleeper works on."""
@@ -447,6 +480,7 @@ class Life:
         self.root, self.rng, self.start, self.hours = Path(root), rng, start, hours
         self.vocab, self.d, self.recs, self.days, self.n, self.pool = Vocab(rng), 0, [], [], 10000, []
         self.fading: set = set()
+        self.made: list = []  # (date, type) of every note `note` made today, as the work of the day
         self.sessions: list = []  # one per session: time, hours since the last sleep (None: never), waiting work, due
         self.schedule = sessions if sessions is not None else [f"{h:02d}:00" for h in hours]
         self.sleep_minutes, self.overlap, self.clock_shift = sleep_minutes, tuple(overlap), dict(clock_shift or {})
@@ -473,6 +507,8 @@ class Life:
     def note(self, typ=None, day=None, project=None) -> str:
         """A valid note written straight to notes/ (the index finds it with the next call)."""
         typ = typ or self.rng.choice(TYPES)
+        if day is None:
+            self.made.append((self.at().date(), typ))
         day = (day or self.at().date()).isoformat()
         self.n += 1
         slug = f"{typ[:3]}-{self.n:05d}"
@@ -499,7 +535,7 @@ class Life:
         self.capture(captures)
         for _ in range(news):
             self.note()
-        pool = [x for x in self.pool if x[0] not in self.fading]
+        pool = [x for x in self.pool if x[0] not in self.fading and x[1].exists()]  # a note a sleeper archived is gone
         for slug, path, _ in self.rng.sample(pool, min(edits, len(pool))):
             edit_note(self.root, path, f"Remeasured {self.rng.randrange(100)} on {d}.", d)
             if self.edit_hook:
@@ -562,13 +598,22 @@ class Life:
                                   oldest=self.oldest_unchecked(), empty=sum(r["idle"] for r in new)))
             self.d += 1
 
+    def pause(self, days):
+        """days without a session or any work (the clock runs on): the days are logged as holiday, without queues."""
+        for _ in range(days):
+            day = self.start + timedelta(days=self.d)
+            self.days.append(dict(d=self.d, date=day, sleeps=0, off=True, q_inbox=None, q_verify=None, q_forget=None, oldest=None, empty=0))
+            self.d += 1
+        self.clock_at(datetime.combine(self.start + timedelta(days=self.d), time(0, 0)))
+
     def sleep(self, sl: Sleeper, nth=1) -> dict:
         """One sleep by profile `sl`, logged in recs. The record has the state before it (queues, learned budgets, C), the
         plan (total, room and size per part, what it listed), what was done and the log row."""
         v, root, i = self.root, Vault(self.root), len(self.recs)
         day = self.at().date()
         rec = dict(i=i, at=self.at(), day=day, nth=nth, abandoned=i in sl.abandon, before=backlog(root, day),
-                   learned=dict(budgets(root)[0]), C=budget(root), F=total_budget(root), D=demonstrated(root),
+                   learned=dict((own("budgets", root) or ({},))[0]), C=own("plan_size", root), F=own("due_threshold", root),
+                   D=own("demonstrated", root),
                    last=last_sleep_at(root, day),
                    undecided=sorted((r[1], r[0], inbox.age(r, day)) for r in inbox.undecided(root, day)))
         run(v, "sleep", "begin")
@@ -583,11 +628,20 @@ class Life:
         pairs = [(m[1], m[2]) for ln in sec[2] if (m := re.match(r"^- (\S+) ~ (\S+) \(coverage", ln))]
         cands = [m[1] for ln in sec[3] if (m := re.match(r"^- (\S+) \[", ln))]
         items = [(m[1], m[2]) for ln in sec[4] if (m := re.match(r"^- (\S+) \((new|changed)", ln))]
-        kinds = {m[1]: m[2] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?:new|changed)\) \[(\w+),", ln))}  # slug -> type
-        hot = [m[1] for ln in sec[4] if (m := re.match(r"^- (\S+) \(R=", ln))]
+        kinds = {m[1]: m[2] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?:new|changed|R=[^)]*)\) \[(\w+),", ln))}  # slug -> type
+        hot = [m[1] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?!new\)|changed\))", ln))]  # notes there for a second check
+        nbrs, cur = {}, None
+        for ln in sec[4]:
+            if m := re.match(r"^- (\S+) \((?:new|changed)\)", ln):
+                cur = m[1]
+            elif cur and ln.startswith("  compare with: "):
+                nbrs[cur] = {x.split(" ")[0] for x in ln[16:].split("; ")}
         dream = [(m[1], m[2]) for ln in sec[5] if (m := re.match(r"^- (\S+) ~ (\S+) \(", ln))]
+        rec.update(pairs=pairs, cands=cands, vetoed=[], veto_refused=0, foreign_accepted=0, foreign_refused=0)
         rec["listed"] = dict(inbox=len(lines), due=sum(bool(m["due"]) for m in lines), ids=[m["id"] for m in lines],
                              condense=len(pairs), forget=len(cands), verify=len(items), hot=len(hot), dream=len(dream))
+        busy = set(cands) | {x for p in pairs for x in p}  # a note in other work of the plan is checked there, not as a second check
+        hot = [h for h in hot if h not in busy]
         planned = len(items) + len(hot)
         rec.update(verify_planned=planned, verify_done=0, verify_open=planned, verify_types={}, units=0, gave_up=False,
                    dream=dict(listed=len(dream), done=0, linked=0, unrelated=0), idle=False)
@@ -621,25 +675,7 @@ class Life:
                 else:
                     run(v, "inbox", "resolve", m["id"], "--drop")
                 did["inbox"] += 1
-        if "condense" not in sl.skip:
-            for a, b in pairs:
-                if not room(2):
-                    break
-                spend(2)
-                if a in live and b in live:
-                    run(v, "sleep", "unrelated", a, b, "different quantities despite shared words")
-                did["condense"] += 1
-        if "forget" not in sl.skip:
-            for k, s in enumerate(cands):
-                if not room():
-                    break
-                spend()
-                if s in live:
-                    if k % 7 == 6:
-                        run(v, "sleep", "veto", s, f"{' '.join(title_words(v, s))} is needed for the next measurement")
-                    else:
-                        run(v, "archive", s, "--why", "faded")
-                did["forget"] += 1
+        # verify before condense and forget: new work is settled before old is cleared away (sleeper.md)
         rec["parked"], marked, ok, gave_up, blocked = 0, [], [], False, False
         if "verify" not in sl.skip:
             todo = items[:len(items) - int(sl.lazy * len(items))]
@@ -659,11 +695,49 @@ class Life:
                 else:
                     ok.append(s)
             did["verify"] = len(ok)
-            marked = ok + (hot if room() and not gave_up and not blocked else [])  # the most active notes (verify b) go along when verify has time
+            marked = list(ok)
             overlapping()
-            verified(v, marked)
+            verified(v, marked, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec)
         else:
             overlapping()
+        if "condense" not in sl.skip:
+            for a, b in pairs:
+                if not room(2):
+                    break
+                spend(2)
+                if a in live and b in live:
+                    run(v, "sleep", "unrelated", a, b, "different quantities despite shared words")
+                did["condense"] += 1
+        if "forget" not in sl.skip:
+            for k, s in enumerate(cands):
+                if not room():
+                    break
+                spend()
+                if s in live:
+                    why = f"{' '.join(title_words(v, s))} is needed for the next measurement"
+                    if sl.veto_all:
+                        code, _, _ = sb(v, "sleep", "veto", s, why)
+                        if code == 0:
+                            rec["vetoed"].append(s)
+                        else:
+                            rec["veto_refused"] += 1
+                            run(v, "archive", s, "--why", "faded")
+                    elif k % 7 == 6 and sb(v, "sleep", "veto", s, why)[0] == 0:
+                        rec["vetoed"].append(s)
+                    else:  # archived, also where sb refused the veto (vetoed before and not used since)
+                        run(v, "archive", s, "--why", "faded")
+                did["forget"] += 1
+        if "verify" not in sl.skip and not gave_up and not blocked:  # last the notes to check again (verify b), each at the
+            again = []  # cost of a check: old knowledge waits behind new work and cleanup (sleeper.md)
+            for s in hot:
+                c = sl.cost.get(kinds.get(s), 1) if sl.cost else 1
+                if not room(c):
+                    break
+                spend(c)
+                again.append(s)
+            if again:
+                verified(v, again, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec)
+                marked += again
         open_n = planned - len(marked) - rec["parked"]
         dr = rec["dream"]
         if sl.dream and "dream" not in sl.skip and not open_n:  # the dream starts when no listed note is open
@@ -726,3 +800,124 @@ def make_life(tmp_path, *, start=date(2026, 11, 2), seed=1, notes=100, unchecked
     first = life.times(start)
     life.clock_at(first[0]) if first else life.clock(start, hours[0])
     return life
+
+
+def shared_run(factory, key, build):
+    """build() once for all xdist workers and tests: a lock file and a pickle in the temp root they share. `key` names the
+    run; the result must be picklable."""
+    import fcntl
+    import pickle
+    shared = factory.getbasetemp().parent / f"sim-{os.environ.get('PYTEST_XDIST_TESTRUNUID') or os.getpid()}"
+    shared.mkdir(exist_ok=True)
+    with open(shared / f"{key}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        out = shared / f"{key}.pickle"
+        if not out.exists():
+            out.write_bytes(pickle.dumps(build()))
+        return pickle.loads(out.read_bytes())
+
+
+_JOBS: dict = {}
+
+
+def _job(name):
+    return _JOBS[name]()
+
+
+def in_parallel(jobs: dict) -> dict:
+    """Run the callables of `jobs` at once, each in a forked process of its own (a life sets the clock in the environment, so
+    two lives cannot share a process); returns name -> result. Without fork, one after the other."""
+    if not hasattr(os, "fork") or len(jobs) < 2:
+        return {k: f() for k, f in jobs.items()}
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    _JOBS.update(jobs)
+    try:
+        with ProcessPoolExecutor(len(jobs), mp_context=multiprocessing.get_context("fork")) as pool:
+            futures = {k: pool.submit(_job, k) for k in jobs}
+            return {k: f.result() for k, f in futures.items()}
+    finally:
+        for k in jobs:
+            _JOBS.pop(k, None)
+
+
+# ---- lives for the scenario files: built once, measured by the user's limits ----------------------------------------------
+
+@dataclass
+class Lived:
+    """What a finished life leaves, picklable: sleep records, end-of-day queues, notes made, the load of each day."""
+    recs: list
+    days: list
+    start: date
+    made: list
+    loads: dict
+    extra: dict
+
+
+def lived(root, phases, *, after=None, prep=None, measure=None, today="2026-11-01T12:00", **options) -> Lived:
+    """A life in turn through `phases`: (days, load, sleeper) or ("pause", days). options go to `make_life`; prep(life) runs
+    after the vault is made, after[k](life) after phase k, measure {name: fn(life)} at the end (the results go to `extra`).
+    The environment is set and restored here."""
+    Path(root).mkdir(parents=True, exist_ok=True)
+    loads: dict = {}
+
+    def counted(ld):
+        def f(d, day):
+            loads[d] = dict(ld(d, day) if callable(ld) else ld)
+            return loads[d]
+        return f
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("SB_TODAY", today)
+        life = make_life(root, **options)
+        if prep:
+            prep(life)
+        for k, ph in enumerate(phases):
+            if ph[0] == "pause":
+                life.pause(ph[1])
+            else:
+                life.live(ph[0], counted(ph[1]), ph[2])
+            if after and k in after:
+                after[k](life)
+        extra = {k: f(life) for k, f in (measure or {}).items()}
+    return Lived(life.recs, life.days, life.start, life.made, loads, extra)
+
+
+def sleeps(r, a, b) -> int:
+    """Sleeps on the days a to b - 1."""
+    return sum(d["sleeps"] for d in r.days[a:b])
+
+
+def plan_items(x) -> int:
+    """Items a plan lists (counted from its text): inbox lines, forget candidates, notes to check, condense pairs twice."""
+    li = x["listed"]
+    return li["inbox"] + li["forget"] + li["verify"] + li["hot"] + 2 * li["condense"]
+
+
+def plan_length(r, a, b) -> float:
+    """Mean items of the plans of the days a to b - 1."""
+    xs = [plan_items(x) for x in r.recs if a <= (x["day"] - r.start).days < b and not x["abandoned"]]
+    return sum(xs) / max(len(xs), 1)
+
+
+def inflow(r, d, queue) -> int:
+    """What came into a queue on day d: captures, or new notes (those the sleeper made from the inbox too) and edits."""
+    if queue == "inbox":
+        return r.loads[d]["captures"]
+    return sum(1 for day, _ in r.made if day == r.start + timedelta(days=d)) + r.loads[d]["edits"]
+
+
+def two_days(r, queue) -> int:
+    """Two days of the usual inflow into a queue: twice the median of the working days (a flood does not raise it)."""
+    import statistics
+    return 2 * int(statistics.median(inflow(r, d, queue) for d in r.loads))
+
+
+def jam_free(r, first, show, last=None):
+    """Z1: from day `first` on, no queue (verify, inbox) holds at the end of a day more than two days of the usual inflow;
+    show(r) is the history for the message."""
+    for d in r.days[first:last]:
+        if d["off"]:
+            continue
+        for k in ("verify", "inbox"):
+            assert d["q_" + k] <= two_days(r, k), \
+                f"day {d['d']}: the {k} queue holds {d['q_' + k]}, two days of inflow are {two_days(r, k)}\n{show(r)}"

@@ -103,18 +103,23 @@ def test_session_start_announces_again_when_the_marker_is_stale(tmp_path, monkey
     assert "sleep due" in sb(v, "hook", "session-start")[1]
 
 
-def test_hook_does_not_announce_a_sleep_for_35_open_inbox_lines(tmp_path, monkeypatch):
-    """The README names the learned budget, not a fixed count of 30 lines; the code is the reference."""
+def test_the_hook_announces_a_sleep_the_day_after_one_only_for_more_than_two_days_of_inbox(tmp_path, monkeypatch):
+    """The real inflow is 16 inbox lines a day (katalog, 9 to 29 November), so 30 open lines a day after a sleep are under two
+    days of it (Z1) and no reason to sleep again; 60 are almost four days of it and one is due. (The old expectation, 35 lines
+    and no sleep a day later, held only for a threshold that did not fall with time; the user's limits are the two days.)"""
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "30 open inbox lines" not in text and "learned budget" in text
+    assert "30 open inbox lines" not in text
     v = init_vault(tmp_path)
     add_note(v, "one-note")
     sb(v, "sleep", "begin")
     sb(v, "sleep", "done", "x")
-    for i in range(35):
+    for i in range(30):
         sb(v, "capture", f"line number {i} unique{i}", "-p", "heat")
-    monkeypatch.setenv("SB_TODAY", "2026-11-08T18:00")  # six hours after the sleep the budget of 40 has decayed to 38.6
-    assert "sleep due" not in sb(v, "hook", "session-start")[1]
+    monkeypatch.setenv("SB_TODAY", "2026-11-09")
+    assert "sleep due" not in sb(v, "hook", "session-start")[1], "30 inbox lines a day after a sleep (under two days of inflow) call for a sleep"
+    for i in range(30, 60):
+        sb(v, "capture", f"line number {i} unique{i}", "-p", "heat")
+    assert "sleep due" in sb(v, "hook", "session-start")[1], "60 inbox lines a day after a sleep (almost four days of inflow) do not call for a sleep"
 
 
 def test_readme_promises_no_veto_warning():

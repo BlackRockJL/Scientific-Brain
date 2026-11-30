@@ -284,7 +284,7 @@ def cmd_stats(a):
     print(f"forget candidates: {len(usage.forget_candidates(v, day, sc))}")
     print(f"new notes in the last 7 days: {sum(0 <= (day - x[2]).days < 7 for x in sc)}")
     work = sleep.backlog(v, day)
-    due_at = usage.total_budget(v)
+    due_at = usage.due_size(v, day)  # inbox lines and notes to check; forget candidates make no sleep due
     print(f"waiting for a sleep: {sum(work.values())} (" + ", ".join(f"{k} {x}" for k, x in work.items())
           + f"), a sleep is due at {due_at}")
     last = usage.last_sleep(v)

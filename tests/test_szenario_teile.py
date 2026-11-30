@@ -19,6 +19,7 @@ from datetime import date, timedelta
 import pytest
 import sim
 from sim import Sleeper
+from test_alltag import deadline_kept
 
 from scientific_brain import usage
 from scientific_brain.vault import Vault
@@ -219,12 +220,22 @@ def test_a_flood_of_captures_leaves_every_part_a_place_in_the_plan(run, part):
 
 @pytest.mark.parametrize("part", PART_KEYS)
 def test_a_flood_of_captures_does_not_starve_a_part_of_a_real_sleeper(run, part):
-    """A sleeper that does 25 items a sleep (inbox first) gets at least one verify, inbox and forget item done in every
-    sleep once sb has seen its pace: the inbox does not eat the whole capacity."""
+    """A sleeper that does 25 items a sleep (inbox first) gets at least one verify and inbox item done in every sleep once
+    sb has seen its pace: the inbox does not eat the whole capacity. Forgetting (Z3 as for the dream): every plan with
+    candidates lists one, and the sleeper gets one done at least in every third sleep with candidates; it comes last (new
+    knowledge before cleanup, sleeper.md), so time may run out before it in a single sleep."""
     r = run("flood_cap")
-    for x in done(r)[FIRST:]:
-        if x["before"][part] > 0:
-            assert x["did"][part] >= 1, f"sleep {x['i']}: {x['before'][part]} {part} items wait, the sleeper did {x['did'][part]} (inbox {x['did']['inbox']}, units {x['units']})\n{table(r)}"
+    ds = done(r)[FIRST:]
+    if part != "forget":
+        for x in ds:
+            if x["before"][part] > 0:
+                assert x["did"][part] >= 1, f"sleep {x['i']}: {x['before'][part]} {part} items wait, the sleeper did {x['did'][part]} (inbox {x['did']['inbox']}, units {x['units']})\n{table(r)}"
+        return
+    waiting = [x for x in ds if x["before"]["forget"] > 0]
+    for x in waiting:
+        assert x["listed"]["forget"] >= 1, f"sleep {x['i']}: {x['before']['forget']} candidates wait, the plan lists none\n{table(r)}"
+    for k in range(len(waiting) - 2):
+        assert any(x["did"]["forget"] >= 1 for x in waiting[k:k + 3]), f"no forgetting in sleeps {waiting[k]['i']} to {waiting[k + 2]['i']}\n{table(r)}"
 
 
 def test_the_dream_runs_in_every_third_sleep_although_verify_is_not_finished(run):
@@ -417,3 +428,11 @@ def test_quiet_weeks_sleep_rarely_but_at_the_latest_after_seven_days(run):
         assert week or sum(x["before"].values()) > 0, f"sleep {x['i']} at {x['at']} with nothing waiting\n{table(r)}"
     late = [s for s in r.sessions if s["waiting"] and s["since"] is not None and s["since"] > 24 * (usage.WEEK + 1) and not s["due"]]
     assert not late, f"{len(late)} sessions {late[0]['since'] / 24:.1f} days after the last sleep with {late[0]['waiting']} items waiting and no sleep\n{table(r)}"
+
+
+@pytest.mark.parametrize("name", ["veto", "parked", "blind", "quiet"])
+def test_every_new_note_of_a_month_is_checked_within_14_days(run, name):
+    """Z2 in the 30-day lives (a sleeper who vetoes, one who parks, one who marks blindly, quiet days): at the end of no day is
+    a note that changed more than 14 days ago still unchecked, parked notes apart."""
+    r = run(name)
+    deadline_kept(r, show=table)

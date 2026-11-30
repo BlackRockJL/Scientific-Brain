@@ -22,6 +22,8 @@ import pytest
 from helpers import add_note, init_vault, make_vault, sb, via
 
 from scientific_brain.schema import TYPES
+from scientific_brain.vault import Vault
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN, SRC = ROOT / "plugin", ROOT / "src"
@@ -407,8 +409,9 @@ def test_forgetting_clock_runs_on_real_recall_show_veto_link_and_restore(tmp_pat
     clock(monkeypatch, 150)
     assert sb(v, "restore", "note-f")[0] == 0  # taking a note back is a full review
     assert forget_list(v) == {"note-d"}
-    clock(monkeypatch, 200)  # c rests since day 60: it has faded and with it the protection of a
-    assert forget_list(v) == {"note-a", "note-c", "note-d"} and "forget candidates: 3" in sb(v, "stats")[1]
+    clock(monkeypatch, 200)  # c rests since day 60: it has faded and with it the protection of a; e was kept at day 95
+    # by a veto of strength 1/2 (none decided yet): half of its rest, so it is a candidate again (F3)
+    assert forget_list(v) == {"note-a", "note-c", "note-d", "note-e"} and "forget candidates: 4" in sb(v, "stats")[1]
     clock(monkeypatch, 240)  # e was kept at day 95: faded again; b (used at day 100) and f (restored at day 150) still hold
     assert forget_list(v) == {"note-a", "note-c", "note-d", "note-e"}
     clock(monkeypatch, 260)
@@ -458,6 +461,7 @@ def test_inbox_thirty_days_capture_wait_expire_find_and_settle(tmp_path, monkeyp
     assert re.search(rf"`{first}` 31d _unsorted DUE: alpha", out) and re.search(rf"`{second}` 21d _unsorted: beta", out)
     code, out, err = sb(v, "inbox", "resolve", first, "--wait")  # a due line cannot wait again
     assert code == 2 and "is due" in err
+    assert sb(v, "inbox", "resolve", second, "--wait")[0] == 0  # the sleeper went past the due line (F8)
     code, out, _ = sb(v, "sleep", "done", "nothing settled")
     assert code == 0 and "0 inbox lines settled (0 promoted), 1 expired" in out and f"expired {first}: alpha" in out
     assert second in sb(v, "inbox")[1] and first not in sb(v, "inbox")[1]
@@ -483,13 +487,13 @@ def test_inbox_thirty_days_capture_wait_expire_find_and_settle(tmp_path, monkeyp
     assert sb(v, "inbox", "resolve", second, "--wait")[0] == 2
     assert sb(v, "sleep", "begin")[0] == 0
     assert re.search(rf"`{second}` 31d _unsorted DUE", sb(v, "sleep", "plan")[1])
-    assert "1 expired" in sb(v, "sleep", "done", "second round")[1]
+    assert "0 expired" in sb(v, "sleep", "done", "second round")[1]  # F8: nothing after it was settled, so it waits
     assert sb(v, "inbox", "resolve", second, "--drop") == (0, f"{second}: dropped\n", "")
 
     # every line ends with exactly one last outcome; the log keeps the whole history
     rows = done_rows(v)
     assert [o for _, o in rows[first]] == ["wait", "expired", "note:alpha-note"]
-    assert [o for _, o in rows[second]] == ["expired", "dropped"]
+    assert [o for _, o in rows[second]] == ["wait", "dropped"]
     code, out, _ = sb(v, "stats")
     assert "inbox: 0 open" in out and "promotion rate: 50% (1 of 2 settled)" in out and "expired" not in out.split("promotion rate")[1].split("\n")[0]
     assert sb(v, "inbox") == (0, "(no open inbox lines)\n", "")
@@ -515,7 +519,8 @@ def test_hook_marks_a_valid_note_checked_and_leaves_a_broken_one_unchecked(tmp_p
 
 def test_hook_in_a_sleep_logs_the_edit_as_sleep_use_and_gives_it_back_at_done(tmp_path, monkeypatch):
     v = init_vault(tmp_path)
-    add_note(v, "planned-one", project="heat", type="concept", title="Planned", cue="planned cue")
+    add_note(v, "planned-one", project="heat", type="concept", title="Planned", cue="planned cue",
+             extra={"sources": "[src/planned.py]"})  # what `verified --via` names (F7)
     assert sb(v, "sleep", "begin")[0] == 0
     assert "planned-one" in sb(v, "sleep", "plan")[1]
     late = add_note(v, "late-note", project="heat", type="concept", title="Late arrival", cue="late cue")  # not in the plan

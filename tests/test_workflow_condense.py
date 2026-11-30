@@ -19,12 +19,14 @@ from pathlib import Path
 
 import pytest
 import sim
-from helpers import add_note, init_vault, sb
+from helpers import add_note, init_vault, sb, via
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
 
 D0 = date(2026, 3, 1)  # the sleep every scenario starts from
+
+
 SPAN = 30  # the cycle of the rolling condense
 SYL = "ka la ve no mor tis pra del fon gur hes jin ber tha xo ri su pen dro mi".split()
 PAIR = re.compile(r"^- (\S+) ~ (\S+) \(coverage")
@@ -112,9 +114,9 @@ def turns(monkeypatch):
     """Counter of the notes the condense loop looked at (each one asks Holders.some_cover once)."""
     calls, orig = Counter(), sleep.Holders.some_cover
 
-    def counting(self, ws, skip, share):
+    def counting(self, ws, skip, share, *also):
         calls[skip] += 1
-        return orig(self, ws, skip, share)
+        return orig(self, ws, skip, share, *also)
     monkeypatch.setattr(sleep.Holders, "some_cover", counting)
     return calls
 
@@ -260,7 +262,7 @@ def test_a_sharpened_pair_never_returns(tmp_path, monkeypatch):
         assert frozenset(sharp) in pairs_of(plan)
         for s in sharp:  # new title, cue and gist: the coverage falls to nothing
             put(root, s, w.take(4), w.take(3), w.take(8) + ".")
-        sim.run(root, "sleep", "verified", *sharp, "--via", sim.via(root, *sharp))
+        sim.run(root, "sleep", "verified", *sharp, "--via", via(root, *sharp))
     sleep_on(root, monkeypatch, D0, judge)
     for k in range(1, 3 * SPAN + 1):
         day = D0 + timedelta(days=k)

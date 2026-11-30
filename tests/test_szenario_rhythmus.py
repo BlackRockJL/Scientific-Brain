@@ -26,7 +26,7 @@ from sim import Sleeper, run
 
 from scientific_brain import inbox, usage
 from scientific_brain.sleep import SLEEPING
-from scientific_brain.usage import SLEEP_FIELDS, total_budget
+from scientific_brain.usage import SLEEP_FIELDS, due_size
 from scientific_brain.vault import Vault
 
 START = date(2026, 11, 2)
@@ -607,7 +607,7 @@ def test_a_clock_set_back_an_hour_does_not_start_a_second_sleep_at_once(tmp_path
     r = life.sleep(Sleeper("nap", cap=5, skip=("condense", "forget")))
     assert r["done_at"] == datetime(2026, 11, 2, 2, 40)
     life.clock_at(datetime(2026, 11, 2, 2, 10))
-    waiting, full = sum(life.queues().values()), total_budget(Vault(life.root))
+    waiting, full = sum(life.queues().values()), due_size(Vault(life.root))
     assert waiting >= full, f"{waiting} waiting against a full plan of {full}: the scenario is void"
     out = sim.run(life.root, "hook", "session-start")
     assert "sleep due" not in out, f"the clock went from 02:40 back to 02:10 and the hook says: {out.strip()} ({waiting} waiting)"

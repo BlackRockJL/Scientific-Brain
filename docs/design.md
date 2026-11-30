@@ -29,7 +29,7 @@ enforce:
 - **Use predicts need** (Anderson & Schooler 1991). Hence the usage log: what is used stays, what is not fades.
 - **Spacing:** a memory retrieved shortly before it would be lost gains more stability than one retrieved again
   at once (Bjork & Bjork 1992; Cepeda et al. 2006), the model behind spaced-repetition schedulers such as FSRS
-  (Ye, Su & Cao 2022). Hence one stability per note that grows with every use or veto.
+  (Ye, Su & Cao 2022). Hence one stability per note that grows with every use, and with a veto as far as vetoes held.
 - **Reconsolidation:** a retrieved memory becomes open to update (Nader, Schafe & LeDoux 2000). Hence the rule
   to correct a note while it is being used.
 - **Encoding specificity** (Tulving & Thomson 1973): retrieval needs a matching cue. Hence the `cue` field.
@@ -92,7 +92,7 @@ growth needs periodic reduction.
 Nothing about forgetting is set by hand; the vault learns it from its own log.
 
 Usage events, at most one per note and day (the strongest counts): creation, `show`, `restore`, editing in a work
-session and a sleep veto are full reviews, the first hit of `recall` half a one. Calls during a sleep do not count
+session are full reviews, the first hit of `recall` half a one; a sleep veto weighs what vetoes have proven (below). Calls during a sleep do not count
 by themselves, so maintenance cannot keep notes alive. `sb` cannot tell the sleeper from a parallel session, so the
 sleep's calls are logged as sleep and `sleep done` gives `recall` and `show` back for every note, named by the plan
 or not (the sleeper calls neither, so they are the main session's); an edit of a note the plan names lapses (taken for the
@@ -108,9 +108,11 @@ sets `S = S0`; every later review on a new day, of strength q, does
 `R`, the retrievability, is 1 right after a review and 1/2 after `S` days; below 1/2 the note is a forget
 candidate. Uses logged before a note's `created` date (an imported history) count; `created` itself restarts the
 clock without growth, so no note is forgotten before it is `S` days old. Uses and seed rows dated after today are a wrong
-clock and are left out. A review shortly before forgetting raises `S` by half, reviews in quick succession add almost nothing,
-and a note kept again and again rests longer each time: a veto at the threshold gives 1.5 `S`, the next one
-2.25 `S`. A half review must not cost what a later one gains: until the next full review the replay keeps the
+clock and are left out. A review shortly before forgetting raises `S` by half, reviews in quick succession add almost nothing.
+A veto is a bet that the note is still needed. Its strength q is the share of the earlier vetoes, decided before it,
+after which work used the note before it was a candidate again; a veto is decided at that use (won) or once the note is
+vetoed again, archived, or its rest after the veto runs out (lost). Before any is decided a veto weighs a recall hit.
+So vetoes of notes nobody needs make the next veto worth little, and one of q = 0 only restarts the rest. A half review must not cost what a later one gains: until the next full review the replay keeps the
 states of the histories that skip the half reviews and grows the best of them, so one more use, or a stronger one,
 never lowers `S` or `R`. With a fixed weight per event, as before, a kept note came back after a quarter of its horizon and the
 same notes were judged over and over.
@@ -126,7 +128,7 @@ rest. The creation date counts as the first day only if no use came before it, s
 count as use on the import day. The result is pulled towards 90 days with the weight of 20 notes, a type towards the
 vault value in the same way (the vault value contains the type's own gaps, so in a vault of one type they count
 twice and the 90 days weigh less than 20 notes), and stays within 30 to 365 days. A vault younger than a year therefore rests new notes
-for 90 days, and the growth of `S` with each use and veto does the rest.
+for 90 days, and the growth of `S` with each use does the rest.
 
 A note that an active note (one not below 1/2) links to is no candidate: sources and basic concepts are used
 through the notes that cite them, rarely on their own. Links from faded notes do not count, so a faded chain or
@@ -135,19 +137,26 @@ with overview notes still fades one by one.
 
 ## Sleep
 
-The plan is computed without a model; the agent only judges.
+The plan is computed without a model; the agent only judges. The agent works the lists in the order consolidate, verify the new and changed notes, condense, forget, the notes to
+check again, dream (sections 1, 4, 2, 3, 4, 5 of the plan): new knowledge is settled before old is cleared away, and forgetting does not hurry (it makes no sleep
+due and takes only the room the other work leaves).
 
 - **Consolidate:** each open inbox line with its three most similar notes; pairs of similar inbox lines mark a
   finding captured twice.
 - **Condense:** for each note updated since the last sleep, and in turn for the others (each note on one day of a
   30-day cycle, the shortest rest a note can learn, every day since the last sleep counting, so each note is compared
   before it can fade and a pair no plan could list returns), a search with the eight rarest words of its title
-  and cue; a pair is listed when the best other note covers at least 60 % of them, measured both ways and the smaller share
+  and cue. The index is asked only when some other note holds enough of these words and enough of its own title and
+  cue words are in the note, both ways as coverage is measured, so the answer is the same and most notes cost a set
+  lookup. A plan asks the index at most as often as it holds items, and stops one pair beyond what it could list; the
+  notes it did not reach are compared first by the next plan, the longest waiting first, so a plan after a long pause
+  costs what a normal one does and no note is lost. A pair is listed when the best other note covers at least 60 % of them, measured both ways and the smaller share
   counting (an overview note contains the words of every note it summarises), and neither links the other
   (linked parts of one topic are not duplicates), and it was not judged unrelated (`sb sleep unrelated`) lately: such a
   pair rests like a rejected dream pair.
-- **Forget:** the candidates, lowest retrievability first. A veto keeps one, and since it counts as a full review its
-  reason must say why the note's content still holds: sb refuses a reason given before for another note (folded
+- **Forget:** the candidates, lowest retrievability first. A veto keeps one for the strength vetoes have earned (see
+  Stability). A second veto of a note that work did not use since the first is refused: the bet was lost, the note is
+  archived or kept by use. The reason must say why the note's content still holds: sb refuses a reason given before for another note (folded
   words compared; a stock sentence fits every note, so it checks none) and one that names no word of the note's own
   title or cue once links and slugs of other notes are taken out (the word of the reason has to begin with it). "The
   main note links to it" holds for every part note split off and says nothing about whether its content holds; a part
@@ -157,14 +166,19 @@ The plan is computed without a model; the agent only judges.
   repaired links and dream links leave a note checked; links turned into plain text by `archive --fix-links` without
   successor do count), or, never snapshotted, when its `verified` is not older than `updated`. Notes an earlier
   plan listed after their last `verified` go to the back, the longest unlisted first (`.sb/listed.tsv`), so notes that
-  cannot be checked do not starve the others, while a checked note edited again keeps its place; then edited notes before never-checked ones, newer first, ties by slug. Then, among the
-  twenty most active notes, the ten with the oldest `verified`.
+  cannot be checked do not starve the others, while a checked note edited again keeps its place; then edited notes before never-checked ones, newer first, ties by slug. Then,
+  with room left, the notes to check again: a check fades like the note, so a note whose last `verified` is older than
+  its own stability comes back, the most active first; after them the notes a baseline took over without a check, the
+  most active first. Forget candidates never: whether a note is needed comes first. Each listed note gets three
+  neighbours to compare with.
   `sleep verified <slug> ... --via <source or neighbour>` names what the notes were compared with: an entry of each
-  note's `sources:` (a file not listed there is refused until it is) or another note in `notes/`; `.sb/verified.tsv`
+  note's `sources:` (a file not listed there is refused until it is) or a neighbour that bears on it: during a sleep
+  whose plan ran, one a plan of the sleep listed under the note (the marker keeps them); before a plan, a note it links
+  to or that links to it. Any other note is refused, since it would let a check through that nothing backs; `.sb/verified.tsv`
   holds date, slug, that name and renames so far. sb cannot see whether a check happened, but a named source makes
   the claim checkable afterwards, and a note with nothing to name has to be parked instead. Once a plan of the sleep
   ran, `verified` and `unverifiable` take only notes one of its plans listed to check (`verified` also the most
-  active ones): the first plan's list and what a later plan showed, such as a note created or changed during the
+  ones to check again): the first plan's list and what a later plan showed, such as a note created or changed during the
   sleep (a later plan lists the notes it shows under verify in the marker). A note on no list is refused with the
   advice to plan again; before the first plan there is no list, and nothing is refused for it.
   A note that neither a source nor its neighbours can check is parked with `sleep unverifiable <slug> "reason"`
@@ -196,49 +210,63 @@ The plan is computed without a model; the agent only judges.
   no archive, link, `sleep unrelated` or edit settled, an edit of a note on the verify list not counting), and the
   queues after the sleep.
 - **Plan size (0.3.9):** a plan offers what the sleeper has shown it finishes. Its total is learned from the plans'
-  totals over the whole log, starting at 40: a plan finished at the total confirms it, and after as many confirmations
+  totals of the sleeps of the last week, starting at 40 or the largest size ever confirmed that has not failed since, if
+  larger: failures fade with the week, successes stay, so neither a weak phase nor a flood leaves a ratchet. A plan finished at the total confirms it, and after as many confirmations
   in a row as needed the next plan probes higher, a quarter more, or halfway to the smallest size known to fail. A
   failed probe goes back to the size last confirmed and doubles the confirmations the next probe needs, so probes above
-  a known failure grow rare instead of failing again and again; a limit is never forgotten with time. Without a probe,
+  a known failure grow rare instead of failing again and again. Relearning is
+  quicker than learning: while the largest size ever confirmed lies above the limit and has not failed since, a probe goes
+  halfway to it instead of a quarter more. Without a probe,
   failed plans on two days in a row set the total to the most either got done: one weak sleep and one weak day set
   nothing, since a sleeper's pace varies by the day. A plan fails when it is left unfinished (more than a tenth left)
-  with several parts unfinished or one mostly undone; a sleeper who leaves a share of one list is no overload. The total
-  is at least the most a sleep of the week got done, so a weak sleep does not shrink it below what a strong one managed,
-  and it never grows because a backlog waits. A part (inbox, verify, upkeep) gets a limit of its own by the same rule
-  when it alone is left mostly undone on two days in a row, halfway between the most done and the smallest failed
-  list: that is the sleeper who gives up on long lists. Several parts left unfinished mean time ran out, which teaches
-  the total. The most active notes count as done only once verified.
-- **When to sleep:** due after seven days, or when waiting work reaches the total budget F and five hours have passed,
-  at most three times a calendar day. F follows the 0.3.6 rule (start 40, within 10 to 200): it falls when a sleep
-  leaves more than a tenth of a full plan (sleep more often, so a slow sleeper still keeps up), and a finished full plan
-  lifts it only back up to the start value 40: a due sleep always has a full plan, mostly with a few items held, so any
-  growth beyond would raise the threshold at every sleep. Below a full plan the threshold falls with the time since the
-  last sleep, down to one item after half the time a full plan takes to come in; that inflow is the median of what came
+  because time ran out (nothing worked after an unfinished part got done) or with one part mostly undone; a sleeper who leaves a share of one list is no overload. The
+  confirmations a probe needs stay within the plans the log shows in a week, so a sleeper that got better is probed
+  again within about a week. The best sleep of the week is no floor (a sleeper whose pace varies would get plans of its
+  best days), and the total never grows because a backlog waits. A part (inbox, verify, upkeep) gets a limit of its own by the same rule
+  when it is left mostly undone on two days in a row while a part worked after it got something done, halfway between
+  the most done and the smallest failed list: that is the sleeper who went past a long list. When nothing worked after
+  an unfinished part got done, time ran out, which teaches the total, not a part. A part with work that gets nothing while the parts before it are
+  finished counts as stopped there at first; the third such sleep in a row teaches the total (time ran out before it). The notes to check again count as done only once verified.
+- **When to sleep:** due after seven days, or when waiting work reaches a full plan and five hours have passed, at
+  most three times a calendar day. A full plan is learned as the plan size is, from the sleeps of the week, but starting
+  at 40 every week and at most the plan size, or less what the sleeps of the week showed a sleep gets done (sleep more
+  often, so a slow sleeper still keeps up). The offer keeps what the sleeper has proven; the threshold follows the week:
+  the successes of a flood raise it in that week only, so sb does not sleep too rarely after it, and a weak week lowers it
+  no longer than a week (a threshold that only a full plan lifted stayed down for weeks).
+  Waiting work is open inbox lines and unchecked notes; forget candidates are shown but make no sleep due, they are
+  forgotten in the sleeps that come anyway, so a wave of fading notes brings no extra sleeps. Below a full plan the
+  threshold falls with the time since the last sleep, down to one item after half the time a full plan takes to come in; that inflow is the median of what came
   in between two sleeps, inbox lines and notes to check only (near-duplicate pairs are found anew by every plan and are
-  no inflow), so one burst does not bring small sleeps for a week.
+  no inflow), so one burst does not bring small sleeps for a week. Sleep rows dated after now are a wrong clock: they
+  move no weekly value (plan size, inflow, limits) while the clock is behind them.
 - **Limit:** if more arrives than the sleeper manages per sleep times the sleeps the five-hour rule allows, a backlog
   cannot be avoided. sb then sleeps at every allowed chance with plans that do not shrink, and `sb review` warns.
 - **Filling a plan:** the parts share the total max-min fair among their demands (the queue, at most the part's
-  limit), at least one item while work waits and at least what the latest sleep got done of the part. Room under the
-  total goes item by item to the part with the most waiting work per room, within its limit, then to verify of the most
-  active notes. Inside upkeep, forget and condense share by their queues. Oldest inbox lines first; a due line is not
+  limit), at least one item while work waits and at least what the latest sleep got done of the part. The parts share the size the sleeper has confirmed; the span of a probe above it goes to verify first, then
+  upkeep, then the inbox, so the inbox, worked first, never takes a later part's place. Room under the
+  total goes item by item to the part with the most waiting work per room, within its limit, then to the notes to
+  check again. Forget candidates take only the room inbox and verify leave, at least one while any wait: new work is
+  settled before old is cleared away, and forgetting does not hurry (it makes no sleep due either). Inside upkeep the
+  near-duplicate pairs come first, at least one while one waits (a pair costs two), and forget takes the rest. Oldest inbox lines first; a due line is not
   forced in, since it expires only once shown. Notes to check come longest waiting first: a new note since it was
   created, a changed one since its last check, so a note edited again and again still comes up. What does not fit is
   reported as deferred. Size and work of a sleep are those of its first plan; a later plan in the same sleep lists the
   first plan's open notes to check first, and a note verified beyond the first list counts as work done in place of one
   left on it.
-- **Cut pairs:** the notes of near-duplicate pairs the budget cut are written to `.sb/condense.tsv` (replaced by each
-  live plan) and compared again in the next plan, so a cut pair comes back in the next sleep instead of in its turn,
+- **Cut pairs:** the notes of near-duplicate pairs the budget cut, and the notes the search did not reach, are written
+  to `.sb/condense.tsv` (replaced by each live plan, each with the day it was first cut) and compared again in the next
+  plan, the longest waiting first, so a cut pair comes back in the next sleep instead of in its turn,
   when a newer note may already hide it.
 - **Waiting lines.** A line on `--wait` leaves the plan until it is due; then it comes back once, for a
   note or a drop. So a wait costs no room in the plans before and never counts as work left undone.
 - **Self-regulating period.** A sleep is due after seven days, or as soon as a full plan of work waits (open
-  inbox lines, unchecked notes and forget candidates add up to the total budget F) and five hours have passed since the
-  last one, at most three a day. The period thus follows the inflow: a quiet week gets one sleep, a busy one several. No sleep is due while one runs; stats, hook and recall then say nothing about it.
+  inbox lines and unchecked notes reach a full plan, less the longer the last sleep is ago) and five hours have passed since the last one, at most three
+  a day. The period thus follows the inflow: a quiet week gets one sleep, a busy one several. No sleep is due while one runs; stats, hook and recall then say nothing about it.
 - `sleep done` snapshots only the notes verified in this sleep, each with the hash it had when it was verified (a
   later edit stays unchecked); `sleep begin` does the same for an abandoned sleep it replaces. It keeps the old hashes of the rest, so a
   deferred note stays in the plan until a sleep verifies it. It expires due inbox lines the plan showed and
-  left open (a line waits at most `inbox_wait_days` from capture; a due line cannot be put on wait again) and reports them apart from the settled ones: an expired line is neither
+  left open, but only those the sleeper went past (it settled a line the plan listed after them; a sleeper that stopped
+  before them leaves them to the next plan) (a line waits at most `inbox_wait_days` from capture; a due line cannot be put on wait again) and reports them apart from the settled ones: an expired line is neither
   settled nor promoted, stays findable (`sb inbox --expired`, `recall --inbox`), can still be settled with `sb inbox resolve`, and is listed with id and text.
   A line with an unreadable date counts as very old, so it is due. It
   warns when the inbox lines settled in the last week were promoted clearly more often than the vault's own share

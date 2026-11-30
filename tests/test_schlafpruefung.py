@@ -34,7 +34,8 @@ def one_at_a_time(tmp_path, monkeypatch, *slugs):
     root = init_vault(tmp_path)
     for i, s in enumerate(slugs):
         mk(root, s, i)
-    mk(root, "nb", 99)  # a checked neighbour, never on a list
+    mk(root, "nb", 99, body="It bears on " + " ".join(f"epsilon{i}x" for i in range(10)) + ".\n")  # a checked neighbour,
+    # never on a list: it shares the gist word of each note, so a plan lists it under them to compare with (F7)
     assert sb(root, "sleep", "baseline")[0] == 0
     for i, s in enumerate(slugs):  # changed after the baseline: unchecked again
         p = root / "notes" / "p" / f"{s}.md"
@@ -114,6 +115,8 @@ def test_a_stock_reason_given_for_another_note_is_refused(tmp_path):
     assert sb(root, "sleep", "veto", "sw-a", "the SW margin is part of the running paper")[0] == 0
     code, _, err = sb(root, "sleep", "veto", "sw-b", "The SW margin is part of the running paper!")
     assert code == 2 and "the same reason was given for sw-a" in err
+    with open(root / ".sb" / "usage.tsv", "a", encoding="utf-8") as f:  # used since: a second veto may follow (F3)
+        f.write(f"{TODAY}\twork\tshow\tsw-a\n")
     assert sb(root, "sleep", "veto", "sw-a", "the SW margin is part of the running paper")[0] == 0  # the same note again
     assert sb(root, "sleep", "veto", "sw-b", "the SW margin alpha2x still holds after the patch")[0] == 0
     assert len((root / ".sb" / "vetoes.tsv").read_text(encoding="utf-8").splitlines()) == 3

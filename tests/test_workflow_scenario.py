@@ -21,6 +21,7 @@ SEED = 20261121
 D0 = date(2026, 12, 1)  # simulated day 0; day i is D0 + i days
 NOTES, WAVE = 2500, 900
 WAVE_LEAD = 81  # the wave was created and used 81 days before day 0, so it reaches R = 1/2 on day 10 (S = 90, t > 90)
+WEEK_SLEEPS = 11  # sleeps in one week: 1.6 a day (everyday catalogue, figures of 9 to 29 November)
 DAYS = int(os.environ.get("SB_SCENARIO_DAYS", 48))
 DAYS_STABLE = int(os.environ.get("SB_SCENARIO_DAYS_STABLE", 92))
 
@@ -33,7 +34,7 @@ def stats(root) -> dict:
     n = re.search(r"notes: (\d+), archive: (\d+)", out)
     w = STATS.search(out)
     return dict(notes=int(n[1]), archive=int(n[2]), inbox=int(w[2]), verify=int(w[3]), forget_wait=int(w[4]),
-                forget=int(re.search(r"forget candidates: (\d+)", out)[1]), budget=int(re.search(r"a sleep takes (\d+) items", out)[1]))
+                forget=int(re.search(r"forget candidates: (\d+)", out)[1]))
 
 
 def review_verify(root) -> int:
@@ -77,7 +78,7 @@ class Sim:
         d, root, v, t0 = self.set_day(i), self.root, self.vault, time.perf_counter()
         sc = usage.scores(v, d)
         cands = usage.forget_candidates(v, d, sc)
-        before = dict(cands=len(cands), budget=usage.plan_size(v))
+        before = dict(cands=len(cands))
         self.ever_candidate |= {c[0] for c in cands}
         res = sleeper(root, self.rng, vocab=self.vocab, keep=self.keep)
         res.update(self.new_candidates({c[0] for c in cands}, res, d))
@@ -89,7 +90,7 @@ class Sim:
         after = self.after
         self.sleep_days.append(i)
         self.rows.append(dict(day=i, **{f"c_{k}": x for k, x in before.items()}, c_after=after["forget"], verify_after=after["verify"], changes=self.changes,
-                              inbox_after=after["inbox"], notes=after["notes"], archive=after["archive"], budget_next=after["budget"],
+                              inbox_after=after["inbox"], notes=after["notes"], archive=after["archive"],
                               **{k: x for k, x in res.items() if not isinstance(x, list)}, **inv))
         self.t["sleep"] += t1 - t0
         self.t["check"] += time.perf_counter() - t1
@@ -128,13 +129,11 @@ class Sim:
         # no inbox line expired undecided and none is left due
         assert "(no expired inbox lines)" in run(root, "inbox", "--expired"), run(root, "inbox", "--expired")
         assert "(no open inbox lines)" in run(root, "inbox", "--due"), run(root, "inbox", "--due")
-        # the plan stays within its total, which is the learned plan size or more when the parts' rooms add up to more
-        assert res["budget"] >= before["budget"] and res["size"] <= res["budget"], (res["size"], res["budget"], before["budget"])
+        # the plan stays within the total it names (how large that is lies with sb and the sleeper: Z4 is tested in test_szenario_stau.py)
+        assert res["size"] <= res["budget"], (res["size"], res["budget"])
         sleeps = [r.split("\t") for r in (root / ".sb" / "sleep.tsv").read_text().splitlines()]
         assert int(sleeps[-1][8]) == res["size"] - res["parked"] and int(sleeps[-1][10]) == res["parked"], (sleeps[-1], res["size"], res["parked"])
         assert set(res["planned_forget"]) <= {c[0] for c in cands}
-        if res["forget_listed"] < before["cands"]:
-            assert res["size"] == res["budget"], (res["forget_listed"], before["cands"], res["size"], res["budget"])
         self.after = after
         return dict(live_probe=probe_slug)
 
@@ -166,29 +165,26 @@ def test_wave_of_forget_candidates_is_worked_off_by_the_sleeps(tmp_path, monkeyp
     sim.log("wave")
     rows = sim.rows
     peak = max(range(len(rows)), key=lambda k: rows[k]["c_cands"])
-    c0, b0 = rows[peak]["c_cands"], rows[peak]["c_budget"]
+    c0 = rows[peak]["c_cands"]
     assert c0 >= 0.9 * WAVE, f"the wave of {WAVE} did not arrive: {c0} candidates at its sleep"
 
-    # while a wave waits every plan is full (it fills up to its total) and forget takes what the other parts leave of it;
-    # a sleep leaves at most what it did not list: archived and vetoed candidates are gone
-    for r in rows[peak:]:
-        if r["c_cands"] >= r["budget"]:
-            assert r["size"] == r["budget"], r
-            assert r["forget_listed"] >= min(r["c_cands"], r["budget"] - r["inbox_listed"] - r["verify_listed"] - 2 * r["condense_listed"]), r
+    # while the wave waits, forgetting has a place in every plan (Z3), a sleeper who finished a plan gets at least as long a one
+    # again while candidates alone fill it, and a sleep leaves at most what it did not list: archived and vetoed candidates are gone
+    for a, r in zip(rows[peak - 1:], rows[peak:]):
+        if r["c_cands"] > 0:
+            assert r["forget_listed"] >= 1, r
+        if r["c_cands"] >= a["size"]:
+            assert r["size"] >= a["size"], ("the plan shrank while the wave waits", a["size"], r["size"], r)
         assert r["c_new"] == r["c_new_shielded"], r  # a candidate the sleep made is the target of a note it merged away
         assert r["c_after"] <= max(0, r["c_cands"] - r["faded"] - r["vetoed"]) + r["c_new"], r
 
-    # the plan follows what the sleeper finishes, never the backlog (Gutachten fixA 4; a real sleeper gives up on lists far
-    # shorter than 180 forget items): the total grows by at most a quarter from one sleep to the next while the wave
-    # waits, so no plan of B_MAX items comes at once; this sleeper finishes every plan, so the wave is worked off at that
-    # pace, and within the run (Z8: no wave outlasts the sleeps that take it)
-    for a, b in zip(rows[peak:], rows[peak + 1:]):
-        assert b["c_budget"] <= max(usage.grown(a["c_budget"]), a["size"]), (a["c_budget"], b["c_budget"], a["size"])
+    # Z8: no wave outlasts a week of sleeps. A week brings about 11 sleeps (1.6 a day, katalog); this sleeper finishes every plan,
+    # so the wave is down to a tenth within 11 sleeps of its peak, and stays there
     gone = next((k for k in range(peak, len(rows)) if rows[k]["c_after"] <= 0.1 * c0), None)
-    assert gone is not None, [(r["day"], r["c_cands"], r["c_after"], r["c_budget"]) for r in rows]
+    assert gone is not None and gone - peak + 1 <= WEEK_SLEEPS, \
+        f"the wave of {c0} candidates is not down to a tenth within {WEEK_SLEEPS} sleeps; (day, candidates, left, plan size) of each: {[(r['day'], r['c_cands'], r['c_after'], r['size']) for r in rows[peak:]]}"
     n = gone - peak + 1
-    # a settled run leaves next to nothing, or no more than the next plan takes at once (a fresh batch of fading notes)
-    assert rows[-1]["c_after"] <= max(int(0.2 * rows[-1]["c_budget"]), rows[-1]["budget_next"] - rows[-1]["inbox_after"] - rows[-1]["verify_after"]), rows[-1]
+    assert all(r["c_after"] <= 0.1 * c0 for r in rows[gone:]), [(r["day"], r["c_after"]) for r in rows[gone:]]
 
     # inbox: DUE lines and waiting lines occurred, none expired (checked after every sleep); verify backlog: only changed
     # notes enter it, it does not grow past that, and after the wave it falls back to the level before it
@@ -200,7 +196,7 @@ def test_wave_of_forget_candidates_is_worked_off_by_the_sleeps(tmp_path, monkeyp
     assert max(r["verify_after"] for r in rows[-3:]) <= 2 * pre + 3, ([r["verify_after"] for r in rows], pre)
 
     print(f"\nwave scenario: {time.perf_counter() - t0:.0f} s, {len(rows)} sleeps, parts {sim.t}")
-    print("candidates before/after, budget:", [(r["day"], r["c_cands"], r["c_after"], r["c_budget"]) for r in rows])
+    print("candidates before/after, plan size:", [(r["day"], r["c_cands"], r["c_after"], r["size"]) for r in rows])
     live, arch = set(notes_dir(sim.root)), archived(sim.root)
     left = [p for p in sim.dup_pairs if p[0] in live and p[1] in live]
     print("near-duplicate pairs built in:", len(sim.dup_pairs), "; both notes still in notes/ at the end:", len(left),

@@ -1,13 +1,13 @@
-"""sb 0.3.8 in everyday use: days hour by hour with the hook's own due check, then goals, not mechanics.
+"""sb in everyday use: days hour by hour with the hook's own due check, then goals, not mechanics.
 
 A scenario is a workload (what happens each day) and a sleeper profile (how a sleep goes); `sim.Life` drives it with
-SB_TODAY at real hours and the real due rule. The goals use fixed limits, never sb's own numbers (C, T, F, budgets):
+SB_TODAY at real hours and the real due rule. The goals use fixed limits, never sb's own numbers (C, T, F, limits):
 - a sleeper with reserve (capacity times allowed sleeps a day above the inflow) leaves no backlog: waiting work at the
   start of a sleep, the queues at the end of a day and the gap between sleeps stay under fixed limits, 30 days long;
-  verify is done, not only planned;
-- an overloaded sleeper gets the maximum: every session the 5 h rule allows becomes a sleep, plans never offer less than
-  the last sleep got done, no part budget falls, `sb review` warns; a backlog is allowed there.
-Specification: _labor/projekte/sb-verify-anteil/spec_038.md ("Stand 3", "Harte Grenze, ehrlich benannt").
+  verify is done, not only planned; no new note waits unchecked for more than 14 days (Z2);
+- an overloaded sleeper gets the maximum: every session the 5 h rule allows becomes a sleep, a plan lists at least what
+  the last sleep got done (counted from the plan text and the sleeper's own work), every part with waiting work has a place
+  in every plan (Z3), `sb review` warns; a backlog is allowed there.
 """
 import fcntl
 import os
@@ -22,7 +22,6 @@ import sim
 from sim import Sleeper
 
 from scientific_brain import usage
-from scientific_brain.usage import PARTS
 
 GAP = timedelta(hours=usage.GAP_HOURS)
 NORMAL = dict(captures=5, news=3, edits=2, recalls=2)  # about 15 items a day
@@ -147,8 +146,7 @@ MAX_WAITING = 60  # items waiting when a sleep begins: four days of normal inflo
 MAX_QUEUE = 40  # items in one queue at the end of a day: the default plan
 SETTLE = 3  # days after a burst until the limits hold again
 NORMAL_GAP, BUSY_GAP = timedelta(days=4), timedelta(days=2)  # the default plan over normal inflow is 2.7 days of work
-# (test, scenario) -> a finding that makes the goal fail today (the test then ends in xfail; a fix turns it into a failure)
-KNOWN: dict = {}  # the F ratchet (normal30, busy30, import, edit_burst, forget_wave) is fixed: F grows only back up to B0
+DEADLINE = 14  # days until a new or changed note is checked (Z2)
 
 
 def table(life) -> str:
@@ -156,9 +154,9 @@ def table(life) -> str:
     out = ["sleep  start             F   C   T  rooms(i/v/u)  before(i/v/f)  size left  pleft(i/v/u)  after(i/v/f)  learned"]
     for r in life.recs:
         if r["abandoned"]:
-            out.append(f"{r['i']:>4}  {r['at']:%m-%d %H:%M}   abandoned: C {r['C']} T {r['T']} before {tuple(r['before'].values())}")
+            out.append(f"{r['i']:>4}  {r['at']:%m-%d %H:%M}   abandoned: T {r['T']} before {tuple(r['before'].values())}")
             continue
-        out.append(f"{r['i']:>4}  {r['at']:%m-%d %H:%M}  {r['F']:>3} {r['C']:>3} {r['T']:>3}  {tuple(r['room'].values())!s:<13} "
+        out.append(f"{r['i']:>4}  {r['at']:%m-%d %H:%M}  {r['F']!s:>3} {r['C']!s:>3} {r['T']:>3}  {tuple(r['room'].values())!s:<13} "
                    f"{tuple(r['before'].values())!s:<14} {r['size']:>4} {r['left']:>4}  {tuple(r['pleft'].values())!s:<13} "
                    f"{tuple(r['after'].values())!s:<13} {r['learned']}")
     out += ["day queues (inbox, verify, forget) and sleeps: "
@@ -177,10 +175,6 @@ def day_no(life, day) -> int:
 def calm(win, d) -> bool:
     """Do the limits hold on day d? Not during a burst (first, last days) and the SETTLE days after it."""
     return win is None or d < win[0] or d >= win[1] + SETTLE
-
-
-def left_work(r) -> bool:
-    return not r["abandoned"] and (r["left"] > 0 or any(r["after"].values()))
 
 
 def keeps_up(life, win, gap):
@@ -218,28 +212,48 @@ def verify_is_done(life, run):
                 f"sleeps {w[0]['i']}..{w[-1]['i']}: {[r['before']['verify'] for r in w]} unchecked notes waited, none was verified\n{table(life)}"
 
 
-def budgets_never_fall(life):
-    """No limit sb learns for a part cuts it below what the sleeper got done of it in the sleep before, while that much
-    waits: a lazy or weak sleep never makes sb offer less than the sleeper just managed."""
-    ds = done(life)
-    for a, b in zip(ds, ds[1:]):
-        for k, lim in b["learned"].items():
-            got = a["psize"][k] - (a["pleft"][k] or 0)
-            want = min(got, b["before"]["forget" if k == "upkeep" else k])
-            assert lim >= want, f"sleep {b['i']}: the {k} limit is {lim}, the sleep before got {got} done, {want} of it wait\n{table(life)}"
+def listed_items(r) -> int:
+    """Items a plan lists (counted from its text): inbox lines, forget candidates, notes to check, condense pairs twice."""
+    li = r["listed"]
+    return li["inbox"] + li["forget"] + li["verify"] + li["hot"] + 2 * li["condense"]
 
 
-def offers_what_was_done(life, cap=None):
-    """A plan lists at least what the last sleep got done (or all that waits); a sleeper with capacity cap gets at least
-    cap items of work (a condense pair counts two) or all that waits."""
+def done_items(r) -> int:
+    """Items the sleeper itself worked on in a sleep (a parked note counts, a condense pair twice)."""
+    return r["did"]["inbox"] + r["did"]["forget"] + 2 * r["did"]["condense"] + r["verify_done"]
+
+
+def offers_what_was_done(life, cap=None, logged=False):
+    """A plan lists at least what the sleeper got done in the sleep before (or all that waits), whether that sleep was weak,
+    lazy or strong: sb does not offer less than the sleeper just managed. A sleeper with capacity cap gets at least cap
+    items of work (a condense pair counts two) or all that waits."""
     ds = done(life)
     for a, b in zip(ds, ds[1:]):
-        got, waiting = a["size"] - a["left"], sum(b["before"].values())
-        assert b["size"] >= min(got, waiting), f"sleep {b['i']} plans {b['size']} items, the sleep before it got {got} done, {waiting} wait\n{table(life)}"
-    for r in ds if cap else ():
+        got, waiting = done_items(a), sum(b["before"].values())
+        assert listed_items(b) >= min(got, waiting), \
+            f"sleep {b['i']} lists {listed_items(b)} items, the sleep before it got {got} done, {waiting} wait\n{table(life)}"
+    # A life that starts with a log (logged): the first plans come from what the log told sb before it met this sleeper, so
+    # the goal is Z4: the first plan is one the sleeper finishes, and the first week gets at least 80 % of what the sleeper
+    # could do; after that week a plan offers at least cap items of work or all that waits. cap is the test's sleeper, not
+    # an sb number; without a log the start value already offers it.
+    start = 0
+    if cap and ds and logged:
+        first = ds[0]
+        assert 10 * first["left"] <= first["size"], f"the first plan ({first['size']} items) was too long for the sleeper\n{table(life)}"
+        wk = [r for r in ds if r["at"] - first["at"] < timedelta(days=7)]
+        got, could = sum(done_items(r) for r in wk), sum(min(cap, sum(r["before"].values())) for r in wk)
+        assert got >= 0.8 * could, f"the first week got {got} items done of {could} the sleeper could do\n{table(life)}"
+        start = len(wk)
+    for r in ds[start:] if cap else ():
         lst, waiting = r["listed"], sum(r["before"].values())
         work = lst["inbox"] + 2 * lst["condense"] + lst["forget"] + lst["verify"]
         assert work >= min(cap, waiting), f"sleep {r['i']} lists {work} items of work for a sleeper of {cap}, {waiting} wait\n{table(life)}"
+
+
+def deadline_kept(life, first=0, show=None):
+    """Z2: from day `first` on no note is unchecked for more than 14 days at the end of a day (a parked one is not waiting)."""
+    late = [(d["d"], d["oldest"]) for d in life.days[first:] if d["oldest"] is not None and d["oldest"] > DEADLINE]
+    assert not late, f"notes unchecked for more than {DEADLINE} days (day, age): {late}; oldest by day {[d['oldest'] for d in life.days]}\n{(show or table)(life)}"
 
 
 def verify_gets_room(life):
@@ -297,8 +311,7 @@ def verify_done(life, name):
 
 
 def plans_hold(life, name):
-    budgets_never_fall(life)
-    offers_what_was_done(life, SCENARIOS[name]["sleeper"].cap)
+    offers_what_was_done(life, SCENARIOS[name]["sleeper"].cap, logged="log" in SCENARIOS[name])
     gap_kept(life)
     inbox_never_expires(life)
 
@@ -308,20 +321,17 @@ CHECKS = dict(backlog=no_backlog, verify=verify_done, plans=plans_hold)
 
 @pytest.mark.parametrize("name", RESERVE)
 def test_a_sleeper_with_reserve(run, name):
-    """Leaves no backlog (fixed limits), gets verify done, and its plans do not shrink while the rhythm holds. A known
-    finding (KNOWN) is an expected failure of its check: the test xfails if it fails, fails if it was fixed (strict)."""
-    life, failed = run(name), {}
-    for c, check in CHECKS.items():
-        try:
-            check(life, name)
-        except AssertionError as e:
-            failed[c] = e
-    known = {c: KNOWN[c, name] for c in CHECKS if (c, name) in KNOWN}
-    assert not [c for c in known if c not in failed], f"known finding fixed, remove it from KNOWN: {[c for c in known if c not in failed]}"
-    if unexpected := [c for c in failed if c not in known]:
-        raise failed[unexpected[0]]
-    if known:
-        pytest.xfail("; ".join(known.values()))
+    """Leaves no backlog (fixed limits), gets verify done, and its plans offer what it got done while the rhythm holds."""
+    life = run(name)
+    for check in CHECKS.values():
+        check(life, name)
+
+
+@pytest.mark.parametrize("name", [n for n in SCENARIOS if n.endswith("30") or n.endswith("30_cap25") or n == "cap30_import"])
+def test_every_new_note_of_a_month_is_checked_within_14_days(run, name):
+    """Z2 in the 30-day lives (normal, busy, the real start, a sleeper of 25 units, an import of 150 notes): at the end of
+    no day is a note that changed more than 14 days ago still unchecked, parked notes apart."""
+    deadline_kept(run(name))
 
 
 # ---- an overloaded sleeper: the maximum is done -----------------------------------------------------------------------
@@ -331,13 +341,12 @@ OVERLOADED = {"flood_cap10": (0, 4), "busy_cap10": None}  # capacity 10 times tw
 
 @pytest.mark.parametrize("name", OVERLOADED)
 def test_an_overloaded_sleeper_gets_the_maximum(run, name):
-    """Every session the 5 h rule allows becomes a sleep while a sleeper's worth of work waits, plans offer what the last
-    sleep got done, no part budget falls, `sb review` warns. A backlog is allowed here."""
+    """Every session the 5 h rule allows becomes a sleep while a sleeper's worth of work waits, plans list what the last
+    sleep got done, `sb review` warns. A backlog is allowed here."""
     life, cap = run(name), SCENARIOS[name]["sleeper"].cap
     first = done(life)[0]["done_at"]  # before it, nobody knows what the sleeper can do
     idle = [s for s in life.sessions if s["at"] > first and s["waiting"] is not None and s["waiting"] >= cap]
     assert not idle, f"{len(idle)} sessions could sleep with a sleeper's worth waiting, first at {idle[0]['at']} ({idle[0]['waiting']} waiting)\n{table(life)}"
-    budgets_never_fall(life)
     offers_what_was_done(life, cap)
     gap_kept(life)
     inbox_never_expires(life)
@@ -411,40 +420,45 @@ def test_skipped_verify_does_not_starve_the_rest(run):
     assert "verify queue grew" in life.review, life.review
 
 
-def test_lazy_verifier_does_not_cut_budgets(run):
+def test_a_lazy_verifier_does_not_cut_the_plans(run):
     life = run("lazy_verify")
-    budgets_never_fall(life)
+    offers_what_was_done(life)
     verify_gets_room(life)
     gap_kept(life)
 
 
 def test_one_bad_sleep_does_not_shrink_the_next_plan(run):
+    """A sleeper who does one item in one sleep: the plan after it lists what he finished before (or all that waits), so the
+    next strong sleep is not offered less work than he manages (Z4 asks the same of a sleeper who gives up)."""
     life = run("bad_sleep")
     bad, nxt = life.recs[2], life.recs[3]
-    assert sum(bad["psize"].values()) - sum(x or 0 for x in bad["pleft"].values()) <= 2, table(life)  # the most active notes never count as left
-    best = max(r["size"] for r in life.recs[:2] if not r["left"])  # the largest plan finished before (a probe above it is no limit)
-    assert nxt["T"] >= best and nxt["touched"] >= min(best, sum(nxt["before"].values())), \
-        f"the plan after the bad sleep is smaller than what was finished: T {nxt['T']}, touched {nxt['touched']}, finished {best}\n{table(life)}"
-    budgets_never_fall(life)
+    assert done_items(bad) <= 3, f"the bad sleep did {done_items(bad)} items, the scenario is void\n{table(life)}"
+    best = max((listed_items(r) for r in life.recs[:2] if done_items(r) >= listed_items(r)), default=0)  # a plan he finished
+    assert listed_items(nxt) >= min(best, sum(nxt["before"].values())), \
+        f"the plan after the bad sleep lists {listed_items(nxt)} items, a plan of {best} was finished before it, {sum(nxt['before'].values())} wait\n{table(life)}"
+    offers_what_was_done(life)
     gap_kept(life)
 
 
-def test_abandoned_sleep_leaves_budgets_and_due_rule_sane(run):
+def test_an_abandoned_sleep_leaves_the_plans_and_the_due_rule_sane(run):
+    """A sleep that begins and plans and then stops is no evidence of a weak sleeper: the next plan lists as much as the
+    abandoned one (or all that waits), and the next sleep comes within three days."""
     life = run("abandoned")
     ab = life.recs[1]
     assert ab["abandoned"]
     nxt = life.recs[2]
     assert (nxt["day"] - ab["day"]).days <= 3, f"the next sleep came {(nxt['day'] - ab['day']).days} days after the abandoned one\n{table(life)}"
-    assert nxt["C"] >= ab["C"] and all(nxt["learned"].get(k, 0) >= x for k, x in ab["learned"].items()), table(life)
-    budgets_never_fall(life)
+    assert listed_items(nxt) >= min(listed_items(ab), sum(nxt["before"].values())), \
+        f"the plan after the abandoned sleep lists {listed_items(nxt)} items, the abandoned one {listed_items(ab)}\n{table(life)}"
+    offers_what_was_done(life)
     gap_kept(life)
     assert len(life.recs) <= len(life.days), f"{len(life.recs)} sleeps in {len(life.days)} days\n{table(life)}"
 
 
-def test_parking_notes_keeps_budgets_and_rhythm(run):
+def test_parking_notes_keeps_the_plans_and_the_rhythm(run):
     life = run("parks")
     assert sum(r["parked"] for r in done(life)) > 0, table(life)
-    budgets_never_fall(life)
+    offers_what_was_done(life)
     verify_gets_room(life)
     gap_kept(life)
     assert len(life.recs) <= len(life.days), f"{len(life.recs)} sleeps in {len(life.days)} days\n{table(life)}"
@@ -479,21 +493,30 @@ def test_plan_on_a_few_hundred_notes_is_fast(tmp_path, monkeypatch):
 LAGGING = ("normal_cap10", "skip_verify", "lazy_verify", "busy_cap10", "bad_sleep", "flood_cap10")
 
 
-def room_does_not_shrink(life):
-    """After a sleep that left work, no part with waiting work is limited below what the sleeper got done of it (its room
-    may move with the other queues, as the parts share the capacity fairly)."""
-    recs = [r for r in life.recs if not r["abandoned"]]
-    for a, b in zip(recs, recs[1:]):
-        if left_work(a):
-            for k, lim in b["learned"].items():
-                got = a["psize"][k] - (a["pleft"][k] or 0)
-                if b["before"]["forget" if k == "upkeep" else k] >= got:  # backlog names the upkeep queue forget
-                    assert lim >= got and b["room"][k] >= min(got, lim), f"sleep {b['i']}: {k} limit {lim}, room {b['room'][k]}, the sleep before got {got} done\n{table(life)}"
+PART_QUEUE = {"inbox": "inbox", "verify": "verify", "forget": "forget"}  # waiting queue -> what the plan lists of it
+
+
+def every_part_has_a_place(life):
+    """Z3: whenever inbox, verify or forgetting work waits, the plan lists at least one item of it, in every sleep: another
+    queue, a sleeper who did little or a sleep before that left work never push a part out of the plan. A near-duplicate
+    pair a plan listed and the sleeper left keeps a place in the next plan, and the dream comes in every third sleep at
+    least (when the life has pairs to dream on at all)."""
+    ds = done(life)
+    for r in ds:
+        for part, key in PART_QUEUE.items():
+            if r["before"][part] > 0:
+                assert r["listed"][key] >= 1, f"sleep {r['i']}: {r['before'][part]} {part} items wait, the plan lists none\n{table(life)}"
+    for a, b in zip(ds, ds[1:]):
+        if a["listed"]["condense"] > a["did"].get("condense", 0):
+            assert b["listed"]["condense"] >= 1, f"sleep {b['i']}: a pair of sleep {a['i']} waits, the plan lists none\n{table(life)}"
+    if any(r["listed"]["dream"] for r in ds):
+        for k in range(len(ds) - 2):
+            assert any(r["listed"]["dream"] for r in ds[k:k + 3]), f"no dream in sleeps {ds[k]['i']} to {ds[k + 2]['i']}\n{table(life)}"
 
 
 @pytest.mark.parametrize("name", [n for n in SCENARIOS if n not in ("quiet", "holiday")])
-def test_the_room_of_a_part_with_waiting_work_never_shrinks(run, name):
-    room_does_not_shrink(run(name))
+def test_every_part_with_waiting_work_has_a_place_in_every_plan(run, name):
+    every_part_has_a_place(run(name))
 
 
 @pytest.mark.parametrize("name", LAGGING)

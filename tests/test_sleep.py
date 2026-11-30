@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from helpers import add_note, make_vault, sb, via
@@ -7,6 +7,8 @@ from helpers import add_note, make_vault, sb, via
 from scientific_brain import usage
 from scientific_brain.index import Index
 from scientific_brain.vault import Vault
+from pathlib import Path
+
 
 TODAY = date(2026, 11, 8)
 
@@ -46,7 +48,7 @@ def test_plan_has_four_sections_and_file_output(tmp_path):
     assert "`5c4c87` 8d heat" in out and "similar: scheme-choice" in out
     assert "- cn-oscillations-large-time-step (new) [finding, heat] sources: runs/ftcs-sweep/summary.csv, docs/heat-notes.txt" in out
     assert "ftcs-stability-limit (new)" not in out  # verified after its last update: checked before any snapshot
-    assert "compare with: " in out and "touched: 11 of 40" in out
+    assert "compare with: " in out and "touched: 10 of 40" in out  # ftcs-stability-limit's check is fresh: no recheck (F7)
     code, out2, _ = sb(v, "sleep", "plan", "-o", str(tmp_path / "plan.md"))
     assert out2.startswith("wrote ") and (tmp_path / "plan.md").read_text() == out
 
@@ -132,21 +134,40 @@ def test_verified_marks_changes_hash_not(tmp_path):
     assert "only during a sleep" in err and code == 2
 
 
-def test_verify_b_takes_oldest_verified_of_the_active_notes(tmp_path):
+def test_a_check_fades_like_its_note_and_the_note_comes_up_again(tmp_path, monkeypatch):
+    """F7: free verify room goes to notes whose last check is older than their own stability; a fresh check is not listed,
+    nor is a forget candidate, whose check matters only if it is kept."""
     v = make_vault(tmp_path)
-    sb(v, "sleep", "begin")
-    sb(v, "sleep", "verified", "scheme-choice", "--via", via(v, "scheme-choice"))
-    sb(v, "sleep", "done", "s")
-    out = sb(v, "sleep", "plan")[1].split("## 4.")[1]
-    assert "verified never)" not in out  # unchecked notes are in verify (a), not (b)
-    assert out.index("ftcs-stability-limit (R=") < out.index("scheme-choice (R=")  # oldest verified first
+    baseline(v)  # every note checked on TODAY
+    assert " (R=" not in sb(v, "sleep", "plan")[1].split("## 4.")[1]
+    later = TODAY + timedelta(days=160)
+    with open(v / ".sb" / "usage.tsv", "a", encoding="utf-8") as f:  # scheme-choice is used again, so it stays active
+        f.write(f"{TODAY + timedelta(days=140)}\twork\tshow\tscheme-choice\n")
+    monkeypatch.setenv("SB_TODAY", later.isoformat())
+    sc = {x[0]: x for x in usage.scores(Vault(v), later)}
+    assert sc["scheme-choice"][4] < 160 and sc["scheme-choice"][3] >= 0.5  # its check is older than its stability; active
+    sec = sb(v, "sleep", "plan")[1].split("## 4.")[1].split("## 5.")[0]
+    assert "- scheme-choice (R=" in sec and "verified 2026-11-08" in sec
+    assert all(f"- {s} (R=" not in sec for s, *_ in usage.forget_candidates(Vault(v), later))
+
+
+def test_notes_a_baseline_took_over_unchecked_are_checked_when_a_plan_has_room(tmp_path):
+    """F7: after the notes whose check faded come the notes never checked that a baseline accepted, most active first."""
+    v = make_vault(tmp_path)
+    sb(v, "sleep", "baseline")
+    sec = sb(v, "sleep", "plan")[1].split("## 4.")[1].split("## 5.")[0]
+    listed = re.findall(r"^- (\S+) \(R=[\d.]+, verified never\)", sec, re.M)
+    notes = {p.stem: Vault(v).read(str(p.relative_to(v))) for p in (v / "notes").rglob("*.md")}
+    assert listed and all(not notes[s].get("verified") for s in listed)
+    act = {x[0]: x for x in usage.scores(Vault(v), TODAY)}
+    assert listed == sorted(listed, key=lambda s: usage.active(act[s]))  # the most active first
 
 
 def test_budget_caps_the_plan_and_reports_deferred(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "B0", 3)
     v = make_vault(tmp_path)
     out = sb(v, "sleep", "plan")[1]
-    assert "touched: 3 of 3 (notes and inbox lines), deferred: 8" in out  # 11 items in the unlimited plan (see test above), 3 fit
+    assert "touched: 3 of 3 (notes and inbox lines), deferred: 7" in out  # 10 items in the unlimited plan (see test above), 3 fit
     # no part fills first any more: inbox and verify share the budget max-min fair (upkeep has no work here)
     assert "parts: inbox 2 of 2 (shared), verify 1 of 1 (shared), upkeep 0 of 0 (shared)" in out
     assert "## 1. Consolidate: 2 open" in out and "## 4. Verify: 1 new" in out
@@ -157,10 +178,29 @@ def test_veto_counts_as_use_and_is_logged(tmp_path):
     sb(v, "sleep", "begin")
     assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite")[0] == 0
     assert tsv(v, "vetoes.tsv") == [["2026-11-08", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite"]]
-    assert usage.events(Vault(v))["morton-mayers-assessment"] == {TODAY: 1.0}  # counts although caller=sleep
+    assert usage.events(Vault(v))["morton-mayers-assessment"] == {TODAY: usage.RECALL}  # counts although caller=sleep,
+    # before any veto is decided as strong as a recall hit (F3: a veto learns its strength)
     assert tsv(v, "usage.tsv")[-1] == ["2026-11-08", "sleep", "veto", "morton-mayers-assessment"]
     assert sb(v, "sleep", "veto", "ftcs-cfl-guess", "archived")[0] == 2  # only notes/
     assert sb(v, "sleep", "veto", "scheme-choice", "  ")[0] == 2
+
+
+def test_a_second_veto_without_use_since_the_first_is_refused(tmp_path, monkeypatch):
+    """F3: a veto bets the note is needed; one vetoed before and not used by work since is archived or kept by use."""
+    v = make_vault(tmp_path)
+    sb(v, "sleep", "begin")
+    assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite")[0] == 0
+    sb(v, "sleep", "done", "first")
+    monkeypatch.setenv("SB_TODAY", "2026-11-20")
+    sb(v, "sleep", "begin")
+    code, _, err = sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers remains the stability reference")
+    assert code == 2 and "veto is spent" in err and "archive" in err
+    sb(v, "sleep", "done", "second")
+    with open(v / ".sb" / "usage.tsv", "a", encoding="utf-8") as f:  # work reads it: the bet was won, a new veto may follow
+        f.write("2026-11-21\twork\tshow\tmorton-mayers-assessment\n")
+    monkeypatch.setenv("SB_TODAY", "2026-11-22")
+    sb(v, "sleep", "begin")
+    assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers remains the stability reference")[0] == 0
 
 
 def test_done_expires_logs_snapshot_and_clears_due(tmp_path):
@@ -169,18 +209,31 @@ def test_done_expires_logs_snapshot_and_clears_due(tmp_path):
     assert "sleep due" in sb(v, "stats")[1] and sb(v, "sleep", "done", "x")[0] == 2  # no sleep running
     sb(v, "sleep", "begin")
     sb(v, "sleep", "plan")  # only lines a plan of this sleep showed can expire
+    sb(v, "inbox", "resolve", "d51838", "--drop")  # a line the plan listed after the due one: the sleeper went past it (F8)
     code, out, _ = sb(v, "sleep", "done", "first sleep")
     planned = int(out.split("; ")[1].split(" of ")[1].split(" ")[0])
-    assert code == 0 and out.splitlines()[0].startswith("slept 2026-11-08: 0 inbox lines settled (0 promoted), 1 expired, 0 archived, 0 created, 0 vetoes; ")
+    assert code == 0 and out.splitlines()[0].startswith("slept 2026-11-08: 1 inbox lines settled (0 promoted), 1 expired, 0 archived, 0 created, 0 vetoes; ")
     assert out.splitlines()[0].endswith(f" of {planned} planned items left undone")  # the plan was not worked off; the expired line counts as left
     assert out.splitlines()[1] == "expired dddddd: stale line"
     assert out.splitlines()[2].startswith("dream: 0 linked, 0 unrelated, ")  # the demo vault has unlinked pairs
-    assert tsv(v, "inbox-done.tsv") == [["dddddd", "2026-11-08", "expired"]]
+    assert tsv(v, "inbox-done.tsv") == [["d51838", "2026-11-08", "dropped"], ["dddddd", "2026-11-08", "expired"]]
     row = tsv(v, "sleep.tsv")
-    assert len(row) == 1 and row[0][:8] == ["2026-11-08T12:00", "0", "0", "0", "0", "0", "1", "first sleep"]
+    assert len(row) == 1 and row[0][:8] == ["2026-11-08T12:00", "1", "0", "0", "0", "0", "1", "first sleep"]
     assert row[0][8] == str(planned) and 0 < int(row[0][9]) <= planned  # planned and left, appended by 0.3
     assert [r[0] for r in tsv(v, "snapshot.tsv")] == ["ftcs-stability-limit"] and not sleeping(v).exists()
     assert "sleep due" not in sb(v, "stats")[1] and "sleep due" not in sb(v, "recall", "observed", "order")[1]
+
+
+def test_a_due_line_the_sleeper_did_not_reach_waits_for_the_next_plan(tmp_path):
+    """F8: a sleeper that settles no inbox line after a DUE one (here none at all) loses no line; it comes back."""
+    v = make_vault(tmp_path)
+    (v / ".sb" / "inbox.tsv").write_text((v / ".sb" / "inbox.tsv").read_text() + "dddddd\t2026-09-01\theat\t\tstale line\n")
+    sb(v, "sleep", "begin")
+    assert "`dddddd`" in sb(v, "sleep", "plan")[1]
+    code, out, _ = sb(v, "sleep", "done", "nothing settled")
+    assert code == 0 and ", 0 expired, " in out and not (v / ".sb" / "inbox-done.tsv").exists()
+    sb(v, "sleep", "begin")
+    assert "DUE: stale line" in sb(v, "sleep", "plan")[1]
 
 
 def test_done_expires_only_lines_the_plan_showed(tmp_path, monkeypatch):
@@ -278,14 +331,14 @@ def test_plan_lists_forget_candidates_with_last_use(tmp_path):
 def baseline(v):
     """A first sleep that verifies every note, so the snapshot holds all of them."""
     sb(v, "sleep", "begin")
-    every = sorted(p.stem for p in (v / "notes").rglob("*.md"))
-    sb(v, "sleep", "verified", *every[1:], "--via", every[0])
-    sb(v, "sleep", "verified", every[0], "--via", every[1])
+    for s in sorted(p.stem for p in (v / "notes").rglob("*.md")):  # each against a source or a linked note (F7)
+        assert sb(v, "sleep", "verified", s, "--via", via(v, s))[0] == 0, s
     sb(v, "sleep", "done", "baseline")
 
 
 def verify_a(v):
-    return "\n".join(ln for ln in sb(v, "sleep", "plan")[1].split("## 4.")[1].splitlines() if "(R=" not in ln)
+    """Section 4 of a plan up to the notes to check again (lines with R=), which follow the new and changed ones."""
+    return sb(v, "sleep", "plan")[1].split("## 4.")[1].split("## 5.")[0].split(" (R=")[0]
 
 
 def test_an_edited_note_stays_unchecked_through_rename(tmp_path):

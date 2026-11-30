@@ -115,16 +115,27 @@ def test_sleep_caller_does_not_count_except_veto(tmp_path, frozen):
     root = vault_with(tmp_path, [("a", "finding", 91), ("b", "finding", 91)],
                       [(1, "sleep", "show", "a"), (1, "sleep", "recall", "a"), (1, "sleep", "veto", "b")])
     assert set(cands(root)) == {"a"}
-    R, S, last = score(root, "b")  # created 91 days ago, vetoed 1 day ago: t = 90 = S, R = 1/2 -> S = 135
-    assert S == pytest.approx(135.0) and last == TODAY - timedelta(days=1) and R == pytest.approx(135 / 136)
+    R, S, last = score(root, "b")  # created 91 days ago, vetoed 1 day ago: t = 90 = S, R = 1/2; no veto decided yet, so
+    # q = 1/2: S = 112.5, and the veto gives half of that rest from its day on (56 days), as if last reviewed 57 days ago
+    assert S == pytest.approx(112.5) and last == TODAY - timedelta(days=57) and R == pytest.approx(112.5 / (112.5 + 57))
 
 
-def test_each_further_veto_rests_longer(tmp_path, frozen):
+def test_a_veto_learns_its_strength_from_the_vetoes_before_it(tmp_path, frozen):
+    """F3: q of a veto is the share of earlier decided vetoes whose note work used before it was a candidate again. A note
+    vetoed again without use lost the bet: 90 -> 114.75 (q 1/2, t = 110; half the rest from the veto on) -> 142.43 (q 1/2:
+    the first is decided only that day) -> 142.43 (q 0: the first was lost, so the third changes nothing at all)."""
     root = vault_with(tmp_path, [("a", "finding", 200)], [(90, "sleep", "veto", "a"), (40, "sleep", "veto", "a"), (0, "sleep", "veto", "a")])
-    assert score(root, "a")[1] == pytest.approx(208.9105, rel=1e-6)  # 90 -> 139.5 (t=110) -> 176.31 (t=50) -> 208.91 (t=40)
-    for rows, want in (([(90, "sleep", "veto", "a")], 139.5), ([(90, "sleep", "veto", "a"), (40, "sleep", "veto", "a")], 176.3074)):
+    assert score(root, "a")[1] == pytest.approx(142.43489, rel=1e-6) and score(root, "a")[2] == TODAY - timedelta(days=111)
+    for rows, want in (([(90, "sleep", "veto", "a")], 114.75), ([(90, "sleep", "veto", "a"), (40, "sleep", "veto", "a")], 142.43489)):
         (root / ".sb" / "usage.tsv").write_text("".join(f"{ago(d)}\t{c}\t{k}\t{s}\n" for d, c, k, s in rows), encoding="utf-8")
         assert score(root, "a")[1] == pytest.approx(want, rel=1e-6)
+
+
+def test_a_veto_won_by_later_use_makes_the_next_veto_a_full_review(tmp_path, frozen):
+    """F3: work used a after its veto, before it faded again: the only decided veto was won, so b's veto weighs 1."""
+    root = vault_with(tmp_path, [("a", "finding", 200), ("b", "finding", 200)],
+                      [(100, "sleep", "veto", "a"), (80, "work", "show", "a"), (50, "sleep", "veto", "b")])
+    assert score(root, "b")[1] == pytest.approx(146.25)  # t = 150, R = 90/240: 90 (1 + 1 * 0.625)
 
 
 def test_note_without_events_uses_created_and_the_constants_are_live(tmp_path, monkeypatch):

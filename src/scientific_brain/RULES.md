@@ -70,26 +70,26 @@ sleep agent. It works in this order:
 1. `sb sleep begin`. Now edits of notes the plan names are not use. Read notes as files: `sb show` and
    `sb recall` count as use, as a parallel session's do. An unfinished sleep blocks a second one (`--force`
    replaces it).
-2. `sb sleep plan` prints five lists, each entry with its slug or inbox id. Work them in order. Every note you
-   change must still pass `sb check`.
+2. `sb sleep plan` prints five lists with slugs or inbox ids. Work them new before cleanup: consolidate, verify,
+   condense, forget, notes to check again, dream. Every changed note must pass `sb check`.
    - Consolidate: settle every open inbox line with `sb inbox resolve`. Extend a similar note, or create one
      only with rank, then `--note <slug>`; otherwise `--drop` or `--wait` (at most {inbox_wait_days} days from capture; a DUE
      line cannot wait again and expires at `sleep done`). Lines captured twice are promoted.
+   - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
+     archive. `sb sleep verified <slug> ... --via <source|listed neighbour>` marks a
+     checked note; only verified notes leave the list. A note no source or neighbour can check: `sb sleep
+     unverifiable <slug> "reason"`. Archive an answered question with its answer as successor.
    - Condense: for each near-duplicate pair merge into one note and archive the other with `--why superseded
      --superseded-by`, or keep both with sharper titles and cues.
    - Forget: archive each candidate with `--why faded`, or keep it with `sb sleep veto <slug> "one sentence"`
-     on why its content holds. A veto counts as use. Archive a part note its main note marks outdated.
-   - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
-     archive. Then the most active notes listed. `sb sleep verified <slug> ... --via <source|neighbour>` marks a
-     checked note; only verified notes leave the list. A note no source or neighbour can check: `sb sleep
-     unverifiable <slug> "reason"`. Archive an answered question with its answer as successor.
+     on why its content holds. No veto twice without use. Archive a part note its main note marks outdated.
    - Dream: link a pair (with a why) if they meet in substance, not only in words; else `sb sleep unrelated`.
-3. `sb sleep done "one-line summary"` expires the due inbox lines the plan showed and you left open, logs the
+3. `sb sleep done "one-line summary"` expires the due inbox lines the plan showed and you passed over, logs the
    sleep and prints a summary, each expired line apart and the dream count. It warns when the last week promoted
    inbox lines clearly more often than the vault did before.
 
-The plan holds about {sleep_budget} notes and inbox lines, what sleeps have shown they finish, shared fairly by inbox,
-verify, forget and duplicates ({sleep_parts}). Work all of it, then dream; `deferred` waits for the next sleep.
+The plan holds about {sleep_budget} notes and inbox lines, what sleeps have shown they finish, shared by inbox,
+verify, duplicates, forget last ({sleep_parts}). Work all of it, then dream; `deferred` waits for the next sleep.
 
 ## Never
 

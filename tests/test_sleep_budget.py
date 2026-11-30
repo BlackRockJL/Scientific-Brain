@@ -7,6 +7,8 @@ from helpers import add_note, init_vault, sb, write_log, via
 
 from scientific_brain import sleep, usage
 from scientific_brain.vault import Vault
+from pathlib import Path
+
 
 TODAY = date(2026, 11, 8)
 
@@ -26,23 +28,16 @@ def entry(planned=None, left=None, stamp="2026-11-01T12:00"):
 
 
 def budget(root, *rows):
-    """The capacity C of a sleep (sb 0.3.8, Stand 3): max(F, D, H), D the best sleep of the week (a finished plan with its
-    size), H the plan of the last sleep if it left more than a tenth."""
+    """The plan size (`usage.plan_size`) after these rows (it replaces F of sb 0.3.6 and C of 0.3.8)."""
     write_log(root, "sleep.tsv", *rows)
-    return usage.budget(Vault(root))
-
-
-def total(root, *rows):
-    """The total F, the budget of sb <= 0.3.6, learned from plan size and items left."""
-    write_log(root, "sleep.tsv", *rows)
-    return usage.total_budget(Vault(root))
+    return usage.plan_size(Vault(root))
 
 
 # ---- budget -----------------------------------------------------------------------------------------------------
 
 def test_budget_starts_at_forty_without_a_log(tmp_path):
     root = init_vault(tmp_path)
-    assert usage.budget(Vault(root)) == usage.B0 == 40  # no sleep.tsv at all
+    assert usage.plan_size(Vault(root)) == usage.B0 == 40  # no sleep.tsv at all
     assert budget(root) == 40  # an empty one
 
 
@@ -56,31 +51,23 @@ def test_old_sleep_rows_with_six_and_eight_fields_leave_the_budget_alone(tmp_pat
 
 def test_a_finished_full_plan_grows_the_budget_by_a_quarter_up_to_two_hundred(tmp_path):
     root = init_vault(tmp_path)
-    want = [40, 50, 62, 78, 98, 122, 152, 190, 200, 200, 200]  # round(b * 1.25), capped
-    for n, b in enumerate(want):
-        assert total(root, *[entry(999, 0)] * n) == b, n
-        assert budget(root, *[entry(999, 0)] * n) == (200 if n else 40), n  # the 999 done are cut at B_MAX (F is below it)
+    rows, got = [], [budget(root)]
+    for _ in range(10):  # each plan offered is finished: the next probes a quarter more (old rows count as full)
+        rows.append(entry(got[-1], 0))
+        got.append(budget(root, *rows))
+    assert got == [40, 50, 62, 78, 98, 122, 152, 190, 200, 200, 200]  # round(b * 1.25), capped at B_MAX
+    assert budget(root, entry(999, 0)) == 200  # 999 done: the probe beyond it is cut
 
 
-def test_a_plan_with_more_than_a_tenth_left_sets_the_threshold_to_what_was_done_and_the_capacity_stays_at_the_plan(tmp_path):
+def test_a_plan_left_unfinished_on_two_days_sets_the_budget_to_the_most_done(tmp_path):
     root = init_vault(tmp_path)
-    assert total(root, entry(40, 4)) == 50 and budget(root, entry(40, 4)) == 50  # exactly a tenth left counts as finished
-    assert total(root, entry(40, 5)) == 35  # more than a tenth: the threshold F is what was done
-    assert budget(root, entry(40, 5)) == 40  # the capacity: H, the next plan is not smaller than the one that left work
-    assert total(root, entry(40, 20)) == 20 and total(root, entry(40, 30)) == 10  # 10 is the floor
-    assert budget(root, entry(40, 20)) == 40 and budget(root, entry(40, 30)) == 40
-    assert total(root, entry(40, 40)) == 10 and total(root, entry(40, 99)) == 10  # left beyond the size counts as the size
-    assert budget(root, entry(40, 40)) == 40 and budget(root, entry(40, 99)) == 40
-
-
-def test_after_an_overshoot_the_budget_creeps_back_up_below_the_known_limit(tmp_path):
-    root = init_vault(tmp_path)
-    limit = entry(40, 20)  # 40 was too much: 20 done, and 40 is the limit
-    want = [20, 25, 31, 35, 37, 38, 39, 40, 41, 42]  # growth by a quarter, halfway to the limit; just below it the limit rises by one
-    for n, b in enumerate(want):
-        rows = [limit, *[entry(b_, 0) for b_ in [20, 25, 31, 35, 37, 38, 39, 40, 41][:n]]]
-        assert total(root, *rows) == b, n  # old rows have no held fields: F follows the rule of 0.3.6
-        assert budget(root, *rows) == (40 if n == 0 else b), n  # n = 0: H = 40, the plan of the overshoot; later the finished plans: F
+    assert budget(root, entry(40, 4)) == 50  # exactly a tenth left counts as finished
+    for left in (5, 20, 30, 40, 99):  # one weak sleep, or one weak day, sets nothing
+        assert budget(root, entry(40, left)) == 40, left
+    two = "2026-11-02T12:00"
+    assert budget(root, entry(40, 20), entry(40, 25, stamp=two)) == 20  # two days: the most either got done
+    assert budget(root, entry(40, 30), entry(40, 35, stamp=two)) == 10  # 10 is the floor
+    assert budget(root, entry(40, 40), entry(40, 99, stamp=two)) == 40  # nothing done: no evidence of a smaller plan
 
 
 def test_a_small_plan_that_was_done_changes_nothing_and_size_zero_rows_do_not_count(tmp_path):
@@ -92,9 +79,8 @@ def test_a_small_plan_that_was_done_changes_nothing_and_size_zero_rows_do_not_co
 
 def test_a_plan_larger_than_the_budget_that_was_done_counts_as_full(tmp_path):
     root = init_vault(tmp_path)
-    assert total(root, entry(60, 0)) == 50  # grows from the budget, not from the plan
-    assert budget(root, entry(60, 0)) == 60  # the capacity is what the sleep got done: 60
-    assert budget(root, entry(40, 20), entry(25, 0)) == 25 and budget(root, entry(40, 20), entry(20, 0)) == 25
+    assert budget(root, entry(60, 0)) == 75  # 60 done holds, and the next plan probes a quarter more
+    assert budget(root, entry(40, 20), entry(25, 0)) == 40  # one weak sleep and a smaller plan done: nothing to learn
 
 
 def test_broken_plan_fields_leave_the_budget_alone(tmp_path):
@@ -104,7 +90,7 @@ def test_broken_plan_fields_leave_the_budget_alone(tmp_path):
     assert budget(root, "2026-11-01T12:00\t0\t0\t0\t0\t0\t0\tsummary\t40") == 40  # nine fields: left is missing
     assert budget(root, "2026-11-01T12:00\t0\t0\t0\t0\t0\t0\tsummary\t40\t0 extra") == 40  # 'left' is '0 extra'
     assert budget(root, "garbage", "", "\t\t\t", entry(40, 0)) == 50  # a good row among broken ones still counts
-    assert total(root, entry("9" * 30, 0)) == 50 and budget(root, entry("9" * 30, 0)) == 200  # a huge number is a number
+    assert budget(root, entry("9" * 30, 0)) == 200  # a huge number is a number
 
 
 def test_a_superscript_digit_in_a_plan_field_does_not_crash(tmp_path):
@@ -118,26 +104,25 @@ def test_the_budget_constants_are_live(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "B_MIN", 1)
     assert budget(root) == 5 and budget(root, entry(5, 0)) == 6  # round(6.25)
     monkeypatch.setattr(usage, "B0", 100)
-    assert total(root, entry(100, 20)) == 80 and budget(root, entry(100, 20)) == 100  # F = 80 done, H = the plan of 100
+    assert budget(root, entry(100, 20)) == 100  # one weak sleep sets nothing
     monkeypatch.setattr(usage, "B_MAX", 60)
     monkeypatch.setattr(usage, "B0", 50)
     assert budget(root, entry(50, 0)) == 60 and budget(root, entry(50, 0), entry(60, 0)) == 60  # capped
     monkeypatch.setattr(usage, "B_MIN", 45)
-    assert total(root, entry(50, 20)) == 45  # 30 were done, 45 is the floor
-    assert budget(root, entry(50, 20)) == 50  # H = 50
+    assert budget(root, entry(50, 20), entry(50, 20, stamp="2026-11-02T12:00")) == 45  # 30 were done, 45 is the floor
 
 
 def test_the_plan_header_and_stats_show_the_learned_budget(tmp_path):
     root = init_vault(tmp_path)
     for i in range(3):
         add_note(root, f"n{i}", project="p", title=f"Note {i}", cue=f"cue {i}")
-    write_log(root, "sleep.tsv", entry(40, 8))  # 8 of 40 left: 32 were done, the threshold falls to 32; H = 40
+    write_log(root, "sleep.tsv", entry(40, 8))  # 8 of 40 left: one weak sleep, the plan stays
     assert "touched: 3 of 40 (notes and inbox lines)" in sb(root, "sleep", "plan")[1]
     stats = sb(root, "stats")[1]
-    assert "a sleep takes 40 items" in stats and "a sleep is due at 32" in stats
-    write_log(root, "sleep.tsv", entry(40, 8), entry(40, 4, stamp="2026-11-02T12:00"))  # a finished plan after it (old rows grow F)
-    stats = sb(root, "stats")[1]  # F: a quarter more is 40, but only halfway to the known limit 40: (32 + 40) // 2 = 36
-    assert "a sleep takes 50 items" in stats and "a sleep is due at 36" in stats  # the plan: finished at 40, it probes a quarter more
+    assert "a sleep takes 40 items" in stats and "a sleep is due at 40" in stats  # the threshold is the plan size (F1)
+    write_log(root, "sleep.tsv", entry(40, 8), entry(40, 4, stamp="2026-11-02T12:00"))  # a finished plan after it
+    stats = sb(root, "stats")[1]
+    assert "a sleep takes 50 items" in stats and "a sleep is due at 50" in stats  # finished at 40, it probes a quarter more
 
 
 # ---- leftover and finish ----------------------------------------------------------------------------------------
@@ -241,7 +226,7 @@ def test_finish_logs_size_and_left_and_reports_what_stayed_undone(tmp_path, monk
     code, out, _ = sb(root, "sleep", "done", "partly")
     assert code == 0 and out.splitlines()[0].endswith("; 4 of 5 planned items left undone")
     assert sleep_rows(root)[-1][8:] == ["5", "4"]
-    assert usage.budget(Vault(root)) == 10  # 5 - 4 = 1 were done: the floor, and no limit below it
+    assert usage.plan_size(Vault(root)) == 5  # one weak sleep sets nothing
     assert "a sleep takes 5 items" in sb(root, "stats")[1]  # the plan: one weak sleep neither shrinks nor grows it
     assert "of 5 (notes and inbox lines)" in sb(root, "sleep", "plan")[1]
 
@@ -262,7 +247,7 @@ def test_finish_after_a_sleep_without_a_plan_logs_zeros_and_keeps_the_budget(tmp
     sb(root, "sleep", "begin")
     code, out, _ = sb(root, "sleep", "done", "nothing planned")
     assert code == 0 and "left undone" not in out
-    assert sleep_rows(root)[-1][8:] == ["0", "0"] and usage.budget(Vault(root)) == 40
+    assert sleep_rows(root)[-1][8:] == ["0", "0"] and usage.plan_size(Vault(root)) == 40
 
 
 def sleep_shown(plan_text):
@@ -282,7 +267,7 @@ def test_a_plan_worked_off_completely_holds_the_budget_when_nothing_was_held_bac
     code, out, _ = sb(root, "sleep", "done", "all")
     assert code == 0 and "left undone" not in out and sleep_rows(root)[-1][8:] == ["3", "0"]
     assert held_cols(root) == ["0", "0", "0"]  # nothing waited without room
-    assert usage.total_budget(Vault(root)) == 3 and usage.budget(Vault(root)) == 3  # no growth without held work: no ratchet
+    assert usage.plan_size(Vault(root)) == 3  # no growth without held work: no ratchet
     assert "a sleep takes 3 items" in sb(root, "stats")[1]
 
 
@@ -299,12 +284,12 @@ def test_a_plan_worked_off_completely_with_work_held_back_enlarges_the_next_budg
     code, out, _ = sb(root, "sleep", "done", "all of what was planned")
     assert code == 0 and "left undone" not in out and sleep_rows(root)[-1][8:] == ["3", "0"]
     assert held_cols(root) == ["2", "0", "0"]  # two lines waited without room
-    assert usage.total_budget(Vault(root)) == 3 and usage.budget(Vault(root)) == 5  # F stays at B0, the plan takes all that waited
+    assert usage.plan_size(Vault(root)) == 4  # a finished full plan probes a quarter more, at least one (F1: one size)
     assert usage.budgets(Vault(root))[0] == {}  # a finished part gets no limit: it takes what waits, within the capacity
     assert "a sleep takes 4 items" in sb(root, "stats")[1]  # the plan grows a quarter (at least one), not to all that waited
 
 
-def test_a_plan_left_half_done_shrinks_the_threshold_to_what_was_done_and_keeps_the_capacity(tmp_path, monkeypatch):
+def test_a_plan_left_half_done_once_keeps_the_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "B0", 5)  # a full plan of the five items
     monkeypatch.setattr(usage, "B_MIN", 1)
     root = work_vault(tmp_path)
@@ -315,8 +300,7 @@ def test_a_plan_left_half_done_shrinks_the_threshold_to_what_was_done_and_keeps_
     sb(root, "archive", "c1", "--why", "faded")
     code, out, _ = sb(root, "sleep", "done", "three of five")
     assert code == 0 and "2 of 5 planned items left undone" in out
-    assert usage.total_budget(Vault(root)) == 3  # F: what was done
-    assert usage.budget(Vault(root)) == 5  # C: H, the plan that left work; the next plan is not smaller
+    assert usage.plan_size(Vault(root)) == 5  # one weak sleep shrinks neither the plan nor the threshold (F1)
     assert "of 5 (notes and inbox lines)" in sb(root, "sleep", "plan")[1]
 
 
@@ -363,8 +347,8 @@ def test_the_threshold_is_the_learned_budget(tmp_path):
     write_log(root, "sleep.tsv", *log)  # a day after the sleep six sevenths of it make a sleep due: 42.9
     assert due(root, work={"inbox": 42}) is None
     assert due(root, work={"inbox": 43}) == "sleep due: 43 items waiting (inbox 43)"
-    write_log(root, "sleep.tsv", (ago(1).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s", 40, 8))  # shrunk to 32: 27.4
-    assert due(root, work={"inbox": 28}) == "sleep due: 28 items waiting (inbox 28)" and due(root, work={"inbox": 27}) is None
+    write_log(root, "sleep.tsv", (ago(1).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s", 40, 8))  # one weak sleep: 40, so 34.3
+    assert due(root, work={"inbox": 35}) == "sleep due: 35 items waiting (inbox 35)" and due(root, work={"inbox": 34}) is None
 
 
 def test_a_rest_under_the_budget_waits_days_not_a_week(tmp_path):

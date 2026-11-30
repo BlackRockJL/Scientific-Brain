@@ -1,6 +1,7 @@
 """Usage log, renames, the stability of each note (learned from the log) and when a sleep is due."""
 from __future__ import annotations
 
+import heapq
 import math
 import os
 from datetime import date, datetime, time, timedelta
@@ -122,11 +123,11 @@ def count(x: str):
 
 
 GAIN = 1.0      # a review at R = 1/2 lengthens a note's rest by half: S *= 1 + GAIN * q * (1 - R)
-RECALL = 0.5     # the first hit of recall is half a review (q); create, show, edit and veto are full ones
+RECALL = 0.5     # the first hit of recall is half a review (q); create, show and edit are full ones, a veto learns its q
 PRIOR, PRIOR_N = 90.0, 20  # initial stability before the log tells, and its weight in notes
 FLOOR, CEIL = 30.0, 365.0  # bounds of the learned initial stability, in days
 OLD_H = {"decision": 180, "derivation": 180}  # horizons of sb <= 0.2.1 that seeds.tsv weights refer to; 90 otherwise
-STRENGTH = {"create": 1.0, "show": 1.0, "edit": 1.0, "veto": 1.0, "recall": RECALL}
+STRENGTH = {"create": 1.0, "show": 1.0, "edit": 1.0, "recall": RECALL}  # a veto's strength is learned (`veto_strength`)
 B0, B_MIN, B_MAX = 40, 10, 200  # sleep budget: start before any sleep is logged, and the bounds of what a log can teach
 GAP_HOURS, WEEK = 5, 7  # a full plan of work makes a sleep due GAP_HOURS after the last one (E2); any sleep is due after WEEK days
 DAY_MAX = 3  # sleeps a calendar day at most (Z5, the user's limit)
@@ -154,13 +155,14 @@ def seed_rest(weight: float, typ: str) -> float:
     return min(max(min(max(weight, 0.0), 1e3) ** 2 * (OLD_H.get(typ, 90) + 1) - 1, 0.0), 1e6)
 
 
-def events(v: Vault, ignore_sync: bool = False, now: date | None = None) -> dict:
+def events(v: Vault, ignore_sync: bool = False, now: date | None = None, veto=None) -> dict:
     """Current slug -> {day: strength}: the strongest review per day; only caller=work and sync count, except veto.
-    Sync edits (found by the index) yield to a later or same-day seed of the note; ignore_sync drops them."""
+    A veto counts with its strength in veto ((slug, day) -> q, `veto_strength`), RECALL without one; veto False leaves
+    vetoes out. Sync edits (found by the index) yield to a later or same-day seed of the note; ignore_sync drops them."""
     cur, out = renamer(v), {}
     seeded = {s: d for s, (d, _) in seeds(v, now).items()}
     for i, (d, caller, kind, slug) in enumerate(v.rows("usage.tsv", 4)):
-        if kind not in STRENGTH or (caller not in ("work", "sync") and kind != "veto"):
+        if kind == "veto" and veto is False or kind != "veto" and (kind not in STRENGTH or caller not in ("work", "sync")):
             continue
         try:
             day = date.fromisoformat(d)
@@ -170,11 +172,51 @@ def events(v: Vault, ignore_sync: bool = False, now: date | None = None) -> dict
         if caller == "sync" and (ignore_sync or day <= seeded.get(s, date.min)):
             continue
         days = out.setdefault(s, {})
-        days[day] = max(days.get(day, 0.0), STRENGTH[kind])
+        days[day] = max(days.get(day, 0.0), (veto or {}).get((s, day), RECALL) if kind == "veto" else STRENGTH[kind])
     return out
 
 
-def replay(days: dict, start: date | None, s0: float, seed: tuple | None = None) -> tuple:
+def veto_strength(v: Vault, today: date, base: dict, rest) -> dict:
+    """(current slug, day) -> strength q of each veto up to today, for `replay`. A veto bets that its note is still needed:
+    q is the share of the earlier vetoes, decided before it, after which work used the note before it was a candidate
+    again; before the first is decided, a recall hit's (RECALL). A veto is won at the first use by work after it (base:
+    `events` without vetoes), lost once its note is a candidate again: vetoed again or archived, or, with neither, once the
+    rest the veto gave it ran out (rest: function (slug, {day: strength}) -> (S, last), None for a note not in notes/). So
+    vetoes of notes that work does not need make the next veto worth little, and a sleeper whose vetoes hold keeps notes
+    longer."""
+    cur, vetoes, gone = renamer(v), {}, {}
+    for i, (d, _, kind, slug) in enumerate(v.rows("usage.tsv", 4)):
+        if kind in ("veto", "archive"):
+            try:
+                day = date.fromisoformat(d)
+            except ValueError:
+                continue
+            if day <= today:
+                (vetoes if kind == "veto" else gone).setdefault(cur(slug, i, day), set()).add(day)
+    out, pending, won, n = {}, [], 0, 0  # pending: heap of (day decided, won) not yet before the veto at hand
+    for day, s in sorted((d, s) for s, ds in vetoes.items() for d in ds):
+        while pending and pending[0][0] < day:
+            won, n = won + heapq.heappop(pending)[1], n + 1
+        out[s, day] = won / n if n else RECALL
+        ends = [d for d in vetoes[s] if d > day] + [d for d in gone.get(s, ()) if d >= day]
+        if not ends:  # the note's last veto and not archived: its rest after the veto ends the bet
+            days = {d: q for d, q in base.get(s, {}).items() if d <= day}
+            only = {}  # veto days without a stronger use: there the veto acts with its q alone
+            for d in vetoes[s]:
+                if out[s, d] > days.get(d, 0.0):
+                    days[d] = only[d] = out[s, d]
+            if (st := rest(s, days, only)) is not None:
+                ends.append(st[1] + timedelta(days=math.floor(st[0]) + 1))  # its fade day
+        end = min(ends, default=None)
+        use = min((d for d in base.get(s, ()) if day < d <= today), default=None)
+        if use is not None and (end is None or use <= end):
+            heapq.heappush(pending, (use, 1))
+        elif end is not None and end <= today:
+            heapq.heappush(pending, (end, 0))
+    return out
+
+
+def replay(days: dict, start: date | None, s0: float, seed: tuple | None = None, veto: dict | None = None) -> tuple:
     """(S, last): stability in days and the day of the last review. The earliest of start, the reviews and the seed
     opens the history with S = s0 (a seed: S = its rest); a later start (events logged before a note's created date,
     an import's history) restarts the clock without growth, so no note is forgotten before it is S days old. Each later review on a new day
@@ -183,9 +225,12 @@ def replay(days: dict, start: date | None, s0: float, seed: tuple | None = None)
     S to its rest; after real reviews it only raises S.
     A half review must not cost what a later one would gain by the longer rest: the states of the histories that skip
     half reviews since the last full one run along (alt), and each review grows the best of them. So one more use, or a
-    stronger one, never lowers S or R. A state is dropped once the current one is at least as good after any review."""
+    stronger one, never lowers S or R. A state is dropped once the current one is at least as good after any review.
+    A veto (days in veto, its strength there) acts only with its q: it grows S as a review of strength q does and gives
+    the note the share q of that rest from the veto on, so a lost veto (q = 0) changes nothing."""
     items = sorted(days.items())
-    timeline = ([(start, "start", 1.0)] if start else []) + [(d, "review", q) for d, q in items]
+    veto = veto or {}
+    timeline = ([(start, "start", 1.0)] if start else []) + [(d, "review", q) for d, q in items if not (d in veto and q <= 0)]
     if seed:
         timeline.append((seed[0], "seed", seed[1]))
     timeline.sort(key=lambda x: (x[0], x[1] != "start", x[1] == "seed"))
@@ -204,7 +249,8 @@ def replay(days: dict, start: date | None, s0: float, seed: tuple | None = None)
         elif day > last:
             new = max(grow(s, (day - lt).days, x) for s, lt in [(S, last)] + alt)
             alt = [(s, lt) for s, lt in alt + [(S, last)] if new < grow(s, (day - lt).days, 1.0)]  # not yet outgrown
-            S, last, reviewed = new, day, True
+            # a veto gives the note the share q of its rest from now: it is a candidate again after q S days
+            S, last, reviewed = new, (day if day not in veto else max(last, day - timedelta(days=round((1 - x) * new)))), True
     return (s0, start) if S is None else (max(S, 1e-9), last)
 
 
@@ -279,8 +325,9 @@ def learned(v: Vault, today: date) -> dict:
 
 
 def scores(v: Vault, today: date, s0: dict | None = None) -> list:
-    """(slug, type, created, R, S, last) for every note in notes/: retrievability today, stability, last review."""
-    ev, sd, out = events(v, now=today), seeds(v, today), []
+    """(slug, type, created, R, S, last) for every note in notes/: retrievability today, stability, last review. Vetoes
+    count with the strength `veto_strength` learns."""
+    sd, notes, info = seeds(v, today), [], {}
     s0 = learned(v, today) if s0 is None else s0
     for rel in v.scan("notes"):
         try:
@@ -290,9 +337,23 @@ def scores(v: Vault, today: date, s0: dict | None = None) -> list:
             continue
         typ = n.get("type")
         seed = (sd[n.slug][0], seed_rest(sd[n.slug][1], typ)) if n.slug in sd and sd[n.slug][0] <= today else None
-        days = {d: q for d, q in ev.get(n.slug, {}).items() if d <= today}  # a use dated ahead is a wrong clock
-        S, last = replay(days, created, s0.get(typ, s0[""]), seed)
-        out.append((n.slug, typ, created, retrievability(S, (today - last).days), S, last))
+        notes.append((n.slug, typ, created, seed))
+        info.setdefault(n.slug, (created, s0.get(typ, s0[""]), seed))
+
+    def rest(s, days, veto=None):
+        return replay(days, *info[s], veto) if s in info else None
+    base = events(v, now=today, veto=False)
+    ev = {s: dict(ds) for s, ds in base.items()}
+    only: dict = {}  # slug -> veto days without a stronger use, where a veto acts with its q alone
+    for (s, d), q in veto_strength(v, today, base, rest).items():
+        days = ev.setdefault(s, {})
+        if q > days.get(d, 0.0):
+            days[d] = only.setdefault(s, {})[d] = q
+    out = []
+    for s, typ, created, seed in notes:
+        days = {d: q for d, q in ev.get(s, {}).items() if d <= today}  # a use dated ahead is a wrong clock
+        S, last = replay(days, created, s0.get(typ, s0[""]), seed, only.get(s))
+        out.append((s, typ, created, retrievability(S, (today - last).days), S, last))
     return out
 
 
@@ -355,11 +416,11 @@ def last_sleep(v: Vault) -> date | None:
     return at.date() if at else None
 
 
-PARTS = ("inbox", "verify", "upkeep")  # parts of a sleep plan, each with its own learned budget; also the order of ties
+PARTS = ("inbox", "verify", "upkeep")  # parts of a sleep plan, each with its own learned budget; the order a sleep works them and of ties
 PART_COL = {"inbox": 11, "verify": 14, "upkeep": 17}  # sleep.tsv: 0-based column of a part's budget, size, left
 QUEUE_COL = 20  # sleep.tsv: queues after the sleep (inbox, verify, forget) from here on
 HELD_COL = 23  # sleep.tsv: per part, work that waited when the plan was made and found no room in it (0.3.8)
-HOT_COL = 26  # sleep.tsv: the most active notes the plan listed, and of them not verified (0.3.9)
+HOT_COL = 26  # sleep.tsv: the notes the plan listed to check again, and of them not verified (0.3.9)
 SLEEP_FIELDS = 28
 
 
@@ -367,32 +428,9 @@ def digits(*xs) -> bool:
     return all(x.isascii() and x.isdigit() for x in xs)
 
 
-def step(b: int, high, size: int, left: int, extra: int, floor: int, logged=None, grow=True):
-    """One sleep of the learning rule: (budget, known limit) after a plan of size items (extra: parked ones that filled
-    it) with left of them undone, planned with budget logged (default b). A plan smaller than its budget says nothing.
-    More than a tenth left of a full plan sets the budget to what was done and marks the size as a limit (only when what
-    was done reaches floor: a smaller limit says nothing); at most a tenth left grows it by a quarter, at least by one,
-    but only halfway towards a known limit, which rises by one per sleep once the budget is just below it. Without
-    grow a finished plan keeps the budget."""
-    b = b if logged is None else logged
-    left = min(left, size)
-    full = size + extra >= b
-    if left * 10 > size:
-        if full:  # only a plan the budget filled tells the budget is too large
-            high, b = (size if size - left >= floor else None), size - left
-    elif full and grow:
-        nb = max(round(b * 1.25), b + 1)
-        if high is not None:
-            if b >= high - 1:
-                high += 1
-            nb = min(nb, (b + high) // 2)
-        b = max(nb, b)
-    return min(max(b, floor), B_MAX), high
-
-
 def total(r: list):
-    """(size, left) of a sleep row's plan as a whole (columns 9 and 10) without the most active notes it listed (columns
-    27 and 28, 0.3.9 on), as sb <= 0.3.8 learned the total from the other work; None when unreadable."""
+    """(size, left) of a sleep row's plan as a whole (columns 9 and 10) without the notes it listed to check again
+    (columns 27 and 28, 0.3.9 on); None when unreadable."""
     if not digits(r[8], r[9]):
         return None
     n, left = int(r[8]), int(r[9])
@@ -401,28 +439,10 @@ def total(r: list):
     return n, left
 
 
-def total_budget(v: Vault) -> int:
-    """Notes and inbox lines a sleep plan takes as a whole, learned from the sleeps so far (sleep.tsv: plan size, items
-    left), the budget of sb <= 0.3.6. It starts at B0 and follows `step` within B_MIN..B_MAX; in rows of 0.3.8 on, a
-    finished plan raises it only back up to B0. Sleeps before 0.3 logged
-    no size and count not. Notes parked as unverifiable (column 11) are out of size and left, yet still fill the plan.
-    `budget` takes the more of it and of what sleeps lately got done."""
-    b, high = B0, None
-    for r in v.rows("sleep.tsv", SLEEP_FIELDS):  # all fields: with 11, the part columns would hang on to column 11
-        if not (t := total(r)) or t[0] == 0:
-            continue
-        new, prev = any(r[HELD_COL:HELD_COL + 3]), b  # 0.3.8 rows: a finished plan grows F only back up to B0, as
-        # a due sleep always has a full plan and growing beyond would raise the threshold at every sleep
-        b, high = step(b, high, t[0], t[1], int(r[10]) if digits(r[10]) else 0, B_MIN, grow=not new or b < B0)
-        if new and b > prev:
-            b = min(b, max(B0, B_MIN, prev))
-    return b
-
-
 def part_row(r: list) -> dict:
-    """A sleep row's parts: part -> (size, done) of each part it logged (columns 13 to 20), 'hot': the most active notes
-    the plan added beyond the parts (plan size, column 9, less the parts' sizes), which verify counts, as the sleeper reads
-    them in one list with the changed notes, done only once verified (column 28; rows before 0.3.9 count them as done),
+    """A sleep row's parts: part -> (size, done) of each part it logged (columns 13 to 20), 'hot': the notes to check
+    again the plan added beyond the parts (plan size, column 9, less the parts' sizes), which verify counts, as the sleeper
+    reads them in one list with the changed notes, done only once verified (column 28; rows before 0.3.9 count them as done),
     'hot_done' of them; 'held': waiting work the plan had no room for,
     'wait': the inbox lines and notes to check it found waiting (parked ones too), 'after': those the sleep left (columns
     21 and 22). Upkeep
@@ -441,9 +461,10 @@ def part_row(r: list) -> dict:
                 "wait": p["inbox"][0] + p["verify"][0] - h + park + held[0] + held[1] if len(p) == len(PARTS) else None}
 
 
-def week_parts(v: Vault) -> list:
-    """`part_row` with 'at', its time, for each sleep row in the WEEK up to the latest sleep."""
-    rows = sleep_rows(v)
+def week_parts(v: Vault, day: date | None = None) -> list:
+    """`part_row` with 'at', its time, for each sleep row in the WEEK up to the latest sleep (not after now, see
+    `sleep_rows`)."""
+    rows = sleep_rows(v, day)
     return [part_row(r) | {"at": at} for at, r in rows if rows[-1][0] - at <= timedelta(days=WEEK)]
 
 
@@ -463,18 +484,30 @@ def unfinished(size: int, done: int) -> bool:
 
 
 def learn_limit(obs, lim=None, floor: int = 1, whole: bool = False):
+    """The limit of `learn_state`."""
+    return learn_state(obs, lim, floor, whole)[0]
+
+
+def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, aim=None) -> tuple:
     """The most items a plan offers, learned from (day, size, done, failed, full) of the plans in time order, starting from
     lim (None: no limit). A plan finished at the limit while work waited beyond it (full) confirms it; after as many
     confirmations in a row as `need` the next plan probes higher: halfway to the smallest size known to fail, a quarter more while none is known. A failed probe goes
     back to the size last confirmed and doubles `need`, so probes above a known failure grow rare instead of failing again
-    and again. Without a probe, failed plans on two days in a row (no finished plan between) set the limit: one weak sleep
-    sets nothing, nor does a weak day (a sleeper's pace varies by the day), nor a sleeper who does nothing of a part.
-    Nothing is forgotten with time: only a finished plan at the limit raises it. whole (the plan total): the limit becomes
+    and again, yet `need` stays within the plans the log shows in a WEEK (at least one), so a sleeper that got better is
+    probed again within about a week. Without a probe, failed plans on two days in a row (no finished plan between) set the
+    limit: one weak sleep sets nothing, nor does a weak day (a sleeper's pace varies by the day), nor a sleeper who does
+    nothing of a part. Only a finished plan at the limit raises it, by those probes; one finished without work held raises
+    nothing, but a failed probe then falls back no lower than it. whole (the plan total): the limit becomes
     the most a failed plan got done, so the plan is what the sleeper finishes and every part is reached (Z3, Z4). A part:
     halfway between the most done and the smallest failed list, so a sleeper whose output varies with the cost of the
-    notes is not cut down to its worst sleeps."""
-    good, high, strikes, need, run, fresh = None, None, [], 1, 0, False
+    notes is not cut down to its worst sleeps. Relearning is quicker than learning: while the largest size ever confirmed
+    (best) lies above the limit and has not failed itself since, a probe goes halfway to it instead of a quarter more.
+    good: a size known to hold before obs (a start above it is a probe); aim: the start, which a probe below it goes halfway
+    to as to a remembered size (the failures that set the limit below it fade). Returns (limit, confirmed, best): confirmed is the
+    size last confirmed when the limit is a probe above it, else the limit."""
+    high, strikes, need, run, fresh, seen, best = None, [], 1, 0, False, [], good  # good: a size known to hold
     for day, n, d, failed, full in obs:
+        seen.append(day)
         if n <= 0:
             continue
         if not unfinished(n, d):
@@ -484,13 +517,20 @@ def learn_limit(obs, lim=None, floor: int = 1, whole: bool = False):
                 if good is not None and n > good:  # a probe held: probe sooner again
                     need = max(need // 2, 1)
                 good = lim = max(lim, n)
+                best = max(best or 0, n)
                 high = None if high is not None and n >= high else high
                 run += 1
-                if run >= need:  # probe: halfway to the known failure, else a quarter more (as `step` grows F)
-                    lim, run = grown(lim) if high is None else max(lim + 1, (lim + high) // 2), 0
+                if run >= need:  # probe: halfway to the known failure, else back towards the best confirmed, else a quarter more
+                    to = high if high is not None else best if best is not None and best > lim else aim if aim and aim > lim else None
+                    lim, run = grown(lim) if to is None else max(lim + 1, (lim + to) // 2), 0
+            elif lim is not None and n >= lim:  # finished without work held: no probe, yet a failed probe falls back no lower
+                good = max(good or 0, n)
+                best = max(best or 0, n)
         elif failed:
+            best = None if best is not None and n <= best else best  # the remembered size (or less) failed itself
             if lim is not None and good is not None and n > good:  # a probe failed: back to what was confirmed
-                high, lim, need, run, strikes = min(n, high or n), max(good, d), need * 2, 0, []
+                week = max(sum((day - x).days < WEEK for x in seen), 1)  # the plans of the week up to this one
+                high, lim, need, run, strikes = min(n, high or n), max(good, d), min(need * 2, week), 0, []
             elif fresh and n <= lim:  # a limit set by failures failed at once: down again, without waiting a day
                 high = min(high or n, n)
                 lim, strikes = max(d if whole else (d + n) // 2, floor), []
@@ -504,35 +544,75 @@ def learn_limit(obs, lim=None, floor: int = 1, whole: bool = False):
                     strikes, run = [], 0
         else:
             strikes = []  # no overload: a part more done than left, or a plan with one part left by a share
-    return lim
+    return lim, (good if lim is not None and good is not None and good < lim else lim), best
 
 
 def observations(rows: list) -> tuple:
     """(total, parts) from (day, `part_row`, size, done) in time order: (day, size, done, failed, full) of the whole plan
-    and of each part, for `learn_limit`; full: work was held back (rows before 0.3.8 log none and count as full). A part fails when it is left mostly undone (more left than done), something done of it,
-    unless several parts were left unfinished: then time ran out, which teaches the total, not a part. The total fails when
-    it is left unfinished with several parts unfinished or one mostly undone; a sleeper who leaves a share of one part
-    (a lazy verifier) is no overload. A row without all three parts (sb <= 0.3.6, or a part's fields broken) gives its
-    total from columns 9 and 10, a failure when left unfinished."""
-    tot, parts = [], {k: [] for k in PARTS}
+    and of each part, for `learn_limit`; full: work was held back (rows before 0.3.8 log none and count as full). A sleep
+    works the parts in the order of PARTS (inbox, verify, upkeep). A part left unfinished was passed over when a later
+    part with work got something done: the sleeper went past the list, so it fails when it is left mostly undone (more
+    left than done, something done of it). When no later part with work got anything done, time ran out: that teaches the
+    total, not the part; so does the last part with work left unfinished. A part with work that got nothing while the
+    parts before it are finished is no lesson at first: the sleeper stopped there (`stopped_parts`); only the third sleep
+    in a row that leaves that part with nothing says time ran out before it, which teaches the total (Z3: every part is
+    reached at least in every third sleep). Only in a row with one part
+    the order cannot tell: the part is passed over. The total fails when it is left unfinished and time ran out in inbox or verify or one of them is mostly
+    undone, or time ran out before a part (upkeep too): upkeep left over once reached is no overload, since it takes what
+    the other work leaves and does not hurry, but a plan whose upkeep is never reached is too long, so forgetting is never
+    left out for good. A sleeper who leaves a share of one part (a lazy verifier) is no overload either. A row without all three parts (sb <= 0.3.6, or a part's
+    fields broken) gives its total from columns 9 and 10, a failure when left unfinished."""
+    tot, parts, empty = [], {k: [] for k in PARTS}, dict.fromkeys(PARTS, 0)
     for day, p, n, d in rows:
-        bad = [k for k in PARTS if p.get(k, (0, 0))[0] > 0 and unfinished(*p[k])]
+        work = [k for k in PARTS if p.get(k, (0, 0))[0] > 0]
+        bad = [k for k in work if unfinished(*p[k])]
         worst = [k for k in bad if p[k][0] - p[k][1] > p[k][1] > 0]
+        stopped = stopped_parts(p, empty)
+        ran_out = set()
+        for k in bad:
+            later = work[work.index(k) + 1:]
+            if k in stopped:
+                if stopped[k]:  # the third sleep in a row that left this part with nothing: time ran out before it
+                    ran_out.add(k)
+            elif later and not any(p[j][1] > 0 for j in later) or not later and len(work) > 1:
+                ran_out.add(k)
         held = p.get("held_parts")
-        for k in PARTS:
-            if p.get(k, (0, 0))[0] > 0 and not (k in bad and len(bad) > 1):
+        for k in work:
+            if k not in ran_out:
                 parts[k].append((day, *p[k], k in worst, held is None or held[k] > 0))
         whole = all(k in p for k in PARTS)
         if n > 0:
-            tot.append((day, n, d, d > 0 and unfinished(n, d) and (len(bad) > 1 or bool(worst) or not whole),
+            new = ran_out | set(worst)  # cleanup left over is no overload once the sleeper reached it (F4)
+            if "upkeep" in new and p["upkeep"][1] > 0:
+                new.discard("upkeep")
+            tot.append((day, n, d, d > 0 and unfinished(n, d) and (bool(new) or not whole),
                         held is None or sum(held.values()) > 0))
     return tot, parts
 
 
-def plan_obs(v: Vault, week: list | None = None) -> tuple:
-    """`observations` of the whole log (or of the given `week_parts`): the parts' sums, else the total columns."""
+def stopped_parts(p: dict, empty: dict) -> dict:
+    """Part -> whether it is the third sleep in a row that left it with nothing, for the parts of row p (a `part_row`)
+    that had work and got nothing done while every part before them in the order PARTS was finished and no part after
+    them got anything: the sleeper stopped there. empty counts per part the sleeps in a row that left it with work and nothing done; it is updated."""
+    out, before_done = {}, True
+    for i, k in enumerate(PARTS):
+        size, done = p.get(k, (0, 0))
+        if size <= 0:
+            continue
+        empty[k] = empty[k] + 1 if done == 0 else 0
+        later = any(p.get(j, (0, 0))[0] > 0 and p[j][1] > 0 for j in PARTS[i + 1:])  # the sleeper went past it
+        if done == 0 and before_done and not later:
+            out[k] = empty[k] >= 3
+        before_done = before_done and not unfinished(size, done)
+    return out
+
+
+def plan_obs(v: Vault, week: list | None = None, log: list | None = None) -> tuple:
+    """`observations` of the whole log, or of log ((time, row) as `sleep_rows` gives them), or of the given `week_parts`:
+    the parts' sums, else the total columns."""
     rows = []
-    for at, p, r in ([(at, part_row(r), r) for at, r in sleep_rows(v)] if week is None else [(p["at"], p, None) for p in week]):
+    log = sleep_rows(v) if log is None else log
+    for at, p, r in ([(at, part_row(r), r) for at, r in log] if week is None else [(p["at"], p, None) for p in week]):
         if all(k in p for k in PARTS):
             rows.append((at.date(), p, sum(p[k][0] for k in PARTS), sum(p[k][1] for k in PARTS)))
         elif r is not None and digits(r[8], r[9]):
@@ -544,26 +624,41 @@ def plan_obs(v: Vault, week: list | None = None) -> tuple:
 
 def budgets(v: Vault, week: list | None = None) -> tuple:
     """(limits, C): part -> the most items a plan offers that part, learned by `learn_limit` from the part's own columns of
-    sleep.tsv (size, left) over the whole log, oldest first; C = `budget(v)`, the capacity of sb 0.3.8, kept for `stats`
-    of old logs and for spreading an import (`sleep.spread`). The plan total is `plan_size`."""
+    sleep.tsv (size, left) over the whole log, oldest first; C = `plan_size`, the plan total."""
     out = {}
     for k, obs in plan_obs(v, week)[1].items():
         if (lim := learn_limit(obs)) is not None:
             out[k] = min(lim, B_MAX)
-    return out, budget(v)
+    return out, plan_size(v)
 
 
-def plan_size(v: Vault) -> int:
-    """Items a plan offers in all: learned by `learn_limit` from the plans' totals over the whole log, starting at B0, and
-    at least what a sleep of the week got done (`demonstrated`), so a weak sleep does not shrink the plan below what a
-    strong one managed. It grows only by plans finished at it and falls only on evidence of overload, so a backlog a sleep
-    cannot work off does not make the plan larger, and a sleeper who gives up on a long plan gets a shorter one (Z4)."""
-    lim = learn_limit(plan_obs(v)[0], B0, B_MIN, whole=True)
-    return min(max(lim, demonstrated(v)), max(B_MAX, B0))
+def plan_sizes(v: Vault, day: date | None = None) -> tuple:
+    """(plan size, confirmed size). Learned by `learn_state` from the plans' totals of the WEEK up to the latest sleep (not
+    after now), starting at B0 or the largest size ever confirmed that has not failed since, if that is larger: failures
+    fade with the week, successes stay. A start at B0 above a confirmed size is a probe: if it fails, the plan goes back to
+    that size at once, so a sleeper below B0 loses one plan a week to it, not a week of collapsed plans. So a weak phase or a flood leaves no ratchet: a limit that failures set lapses once the week shows
+    none, while what the sleeper has proven it takes is offered again at once. It grows only by plans finished at it and
+    falls only on evidence of overload, so a backlog a sleep cannot work off does not make the plan larger, and a sleeper
+    who gives up on long plans keeps a shorter one while it does (Z4). The best sleep of the week is no floor; a weak
+    sleep alone shrinks nothing (`learn_limit` waits for failures on two days). The threshold of a due sleep is its
+    counterpart that starts at B0 every week (`due_size`). confirmed: the size last confirmed while the plan size is a probe above it."""
+    rows = sleep_rows(v, day)
+    best = learn_state(plan_obs(v, log=rows)[0], B0, B_MIN, whole=True)[2]
+    week = [(at, r) for at, r in rows if rows[-1][0] - at <= timedelta(days=WEEK)] if rows else []
+    start = max(best or 0, B0)  # a confirmed size below B0 holds: B0 above it is a probe that falls back to it at once
+    lim, conf, _ = learn_state(plan_obs(v, log=week)[0], start, B_MIN, whole=True, good=best if best and best < start else None,
+                               aim=start)
+    top = max(B_MAX, B0)
+    return min(lim, top), min(conf, top)
+
+
+def plan_size(v: Vault, day: date | None = None) -> int:
+    """Items a plan offers in all (`plan_sizes`)."""
+    return plan_sizes(v, day)[0]
 
 
 def finished(week: list, part: str | None = None, hot: bool = True) -> int:
-    """The largest plan of part (default: of all parts, without the most active notes unless hot) a sleep of the week
+    """The largest plan of part (default: of all parts, without the notes to check again unless hot) a sleep of the week
     finished (at most a tenth left); 0 if none."""
     best = 0
     for p in week:
@@ -581,10 +676,9 @@ def grown(n: int) -> int:
 
 
 def managed(week: list, f: int) -> int:
-    """A full plan of work, as `sleep_due` waits for it: the total budget F, or what sleeps of the week showed a sleep
-    gets done if less: the largest work finished by a plan that held work back, else the most work a plan left
-    unfinished got done. A small plan finished says nothing: there was no more to do. F falls when a sleep leaves work
-    and grows when sleeps finish full plans."""
+    """A full plan of work, as `sleep_due` waits for it: f (`due_size`), or what sleeps of the week showed a
+    sleep gets done if less: the largest work finished by a plan that held work back, else the most work a plan left
+    unfinished got done. A small plan finished says nothing: there was no more to do."""
     work = [(sum(p[k][0] for k in PARTS) - p["hot"], sum(p[k][1] for k in PARTS) - p.get("hot_done", p["hot"]), p["held"])
             for p in week if all(k in p for k in PARTS)]
     got = max((n for n, d, h in work if h and n > 0 and not unfinished(n, d)), default=0)
@@ -592,36 +686,42 @@ def managed(week: list, f: int) -> int:
     return min(f, got) if got > 0 else f
 
 
-def budget(v: Vault) -> int:
-    """Capacity of a plan, shared by its parts and shown by stats and rules: the total budget F, or the most a sleep
-    managed in the week up to the latest sleep, or the plan of the latest sleep if it left work, or the latest finished
-    plan with the work it held back (columns 24 to 26), whichever is most: a weak sleep does not shrink the next plans,
-    and a sleeper that finishes takes a backlog at once. What a part cannot take is its own limit (`budgets`); what the
-    parts share fairly is what the sleeper has shown (`shown`). When a sleep is due depends on F (`sleep_due`)."""
-    f = total_budget(v)
-    sized = [(t, r) for _, r in sleep_rows(v) if (t := total(r))]
-    n, left = (sized[-1][0][0], min(sized[-1][0][1], sized[-1][0][0])) if sized else (0, 0)
-    held = n if 10 * left > n else 0  # a sleep that left work gets its plan again
-    done = [(t, r) for t, r in sized if 10 * min(t[1], t[0]) <= t[0]]  # the latest finished plan takes what it held back
-    more = done[-1][0][0] + sum(int(x) for x in done[-1][1][HELD_COL:HELD_COL + 3] if digits(x)) if done else 0
-    return min(max(f, demonstrated(v), held, more), max(B_MAX, f))
+def confirmed_size(v: Vault, day: date | None = None) -> int:
+    """The plan size the sleeper has confirmed (`plan_sizes`). The parts share it as they share the plan; the span of a
+    probe above it goes to verify first, then upkeep, then the inbox (`sleep.plan`), so a failed probe shows where it
+    hurts (verify left: time ran out) and never takes the inbox's place."""
+    return plan_sizes(v, day)[1]
 
 
-def sleep_rows(v: Vault) -> list:
-    """(time, row) of the sleep rows with a readable time, oldest first; times with a zone in local time."""
-    out = []
+def due_size(v: Vault, day: date | None = None) -> int:
+    """The full plan of work that makes a sleep due: learned by `learn_limit` as `plan_size` is, from the sleeps of the
+    WEEK up to the latest sleep, but starting at B0, and at most the plan size. The offer keeps what the sleeper has
+    proven (`plan_sizes`); the threshold follows the week only, so the successes of a flood week raise it in that week and
+    no longer, and the failures of a weak week lower it no longer either: no ratchet either way."""
+    rows = sleep_rows(v, day)
+    week = [(at, r) for at, r in rows if rows[-1][0] - at <= timedelta(days=WEEK)] if rows else []
+    return min(learn_limit(plan_obs(v, log=week)[0], B0, B_MIN, whole=True), plan_size(v, day))
+
+
+def sleep_rows(v: Vault, day: date | None = None, ahead: timedelta = timedelta(0)) -> list:
+    """(time, row) of the sleep rows with a readable time up to now (the sb clock on day, default today) and ahead, oldest
+    first; times with a zone in local time. A row after now is a wrong clock: it moves no weekly value (plan size, inflow,
+    the parts' limits) while the clock is behind it, and the rows before it keep counting."""
+    now, out = datetime.fromisoformat(stamp(day or today())) + ahead, []
     for r in v.rows("sleep.tsv", SLEEP_FIELDS):
         try:
             at = datetime.fromisoformat(r[0])
         except ValueError:
             continue
-        out.append((at.astimezone().replace(tzinfo=None) if at.tzinfo else at, r))
+        at = at.astimezone().replace(tzinfo=None) if at.tzinfo else at
+        if at <= now:
+            out.append((at, r))
     return sorted(out, key=lambda x: x[0])
 
 
 def demonstrated(v: Vault) -> int:
-    """The most a sleep managed within WEEK days up to the latest sleep: the size of a plan it finished (at most a tenth
-    left, columns 9 and 10), else what it did; 0 without such a row. It depends on the log alone, not on today."""
+    """The most a sleep managed within WEEK days up to the latest sleep (not after now): the size of a plan it finished
+    (at most a tenth left, columns 9 and 10), else what it did; 0 without such a row. What a sleeper has shown, no floor of the plan (`plan_size`)."""
     rows = [(at, n if 10 * min(left, n) <= n else n - min(left, n)) for at, r in sleep_rows(v) if (t := total(r)) for n, left in [t]]
     if not rows:
         return 0
@@ -641,8 +741,15 @@ def plan_parts(limits: dict, c: int, queue: dict, got: dict | None = None) -> tu
 
 
 def latest_done(week: list) -> dict:
-    """Part -> items the latest sleep got done of it (the most active notes left out of verify), for `plan_parts`."""
+    """Part -> items the latest sleep got done of it (the notes to check again left out of verify), for `plan_parts`; none
+    after a sleep that was the third in a row to leave a part with nothing (`stopped_parts`): what the parts worked first
+    got done then says the plan was too long, not what they need, and as floors it would starve the parts worked last."""
     if not week:
+        return {}
+    empty, lesson = dict.fromkeys(PARTS, 0), False
+    for p in week:
+        lesson = all(k in p for k in PARTS) and any(stopped_parts(p, empty).values())
+    if lesson:
         return {}
     p = week[-1]
     return {k: p[k][1] - (p.get("hot_done", 0) if k == "verify" else 0) for k in PARTS if k in p}
@@ -703,19 +810,20 @@ def fair(total: int, queues: dict) -> dict:
 
 def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | None = None) -> str | None:
     """The 'sleep due' line, or None: never slept (with notes), last sleep over WEEK days ago, or enough work waiting at
-    least GAP_HOURS after the last sleep and with fewer than DAY_MAX sleeps today. Enough is a full plan (`managed`), less
-    in proportion to the time since the last sleep, down to one item after half the time a full plan takes to come in
-    (`inflow`), at most WEEK days: no rest waits longer than an item of a full plan waits on average, and none waits a week
-    for a plan to fill."""
+    least GAP_HOURS after the last sleep and with fewer than DAY_MAX sleeps today. Enough is a full plan (`managed` of
+    `due_size`), less in proportion to the time since the last sleep, down to one item after half the time a full plan
+    takes to come in (`inflow`), at most WEEK days: no rest waits longer than an item of a full plan waits on average, and
+    none waits a week for a plan to fill. Forget candidates are no such work (work: queues by part, `sleep.backlog`): they
+    are named, and forgotten in the sleeps that come anyway, so a wave of fading notes brings no extra sleeps."""
     at, why = last_sleep_at(v, today), []
     last = at.date() if at else None
     now = datetime.fromisoformat(stamp(today))
     since = now - at if at else None
     gap = (since is None or since >= timedelta(hours=GAP_HOURS)) and sum(
-        t.date() == now.date() and t <= now + timedelta(hours=GAP_HOURS) for t, _ in sleep_rows(v)) < DAY_MAX
-    n = sum(work.values()) if work else n_inbox
-    week = week_parts(v)
-    full, rate = managed(week, total_budget(v)), inflow(week)
+        t.date() == now.date() for t, _ in sleep_rows(v, today, timedelta(hours=GAP_HOURS))) < DAY_MAX
+    n = sum(x for k, x in work.items() if k != "forget") if work else n_inbox
+    week = week_parts(v, today)
+    full, rate = managed(week, due_size(v, today)), inflow(week)
     span = timedelta(days=min(WEEK, full / rate / 2) if rate else WEEK)
     full *= max(0.0, 1 - since / span) if since else 1.0
     if last is None and n_notes:
@@ -723,5 +831,6 @@ def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | No
     elif last and (today - last).days > WEEK:
         why.append(f"{(today - last).days} days since the last sleep")
     elif n and n >= full and gap:
-        why.append(f"{n} items waiting" + (" (" + ", ".join(f"{k} {x}" for k, x in work.items() if x) + ")" if work else ""))
+        why.append(f"{n} items waiting" + (" (" + ", ".join(f"{k} {x}" for k, x in work.items() if x and k != "forget") + ")"
+                                            if work else "") + (f"; {work['forget']} forget candidates" if work and work.get("forget") else ""))
     return "sleep due: " + "; ".join(why) if why else None

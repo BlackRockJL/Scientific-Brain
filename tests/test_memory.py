@@ -155,13 +155,11 @@ def test_a_thousand_vetoes_in_the_log_do_not_overflow(tmp_path):
     root = init_vault(tmp_path)
     put(root, "a", 1000)
     write_log(root, "usage.tsv", *rows(*[(d, "sleep", "veto", "a") for d in range(1, 1001)]))
-    R, S, last = score(root, "a")
-    assert math.isfinite(S) and 1000 < S <= 1090 and 0 < R <= 1 and last == ago(1)
-    assert not usage.forget_candidates(Vault(root), TODAY)
-    assert usage.fade_day(S, last, TODAY) > TODAY + timedelta(900)
+    R, S, last = score(root, "a")  # each veto is lost to the next one (F3) and a lost veto does nothing; none overflows
+    assert math.isfinite(S) and 90 <= S <= 1090 and 0 < R <= 1 and last <= ago(1)
     assert sb(root, "stats")[0] == 0 and sb(root, "review")[0] == 0
     write_log(root, "usage.tsv", *rows(*[(5, "sleep", "veto", "a")] * 1000))  # a thousand in one day count once
-    assert usage.events(Vault(root))["a"] == {ago(5): 1.0} and math.isfinite(score(root, "a")[1])
+    assert usage.events(Vault(root))["a"] == {ago(5): usage.RECALL} and math.isfinite(score(root, "a")[1])
 
 
 def test_replay_invariants_on_random_histories():

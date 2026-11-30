@@ -37,7 +37,8 @@ def const(**kw):
 def test_default_sleeper_does_all_with_unit_cost(tmp_path):
     _, r = sleep_of(tmp_path, ["finding"] * 12, Sleeper("d"))
     assert r["verify_planned"] == r["listed"]["verify"] + r["listed"]["hot"] > 12  # the most active notes are listed too
-    assert (r["verify_done"], r["verify_open"], r["units"], r["gave_up"]) == (r["verify_planned"], 0, 12, False)
+    assert (r["verify_done"], r["verify_open"], r["units"], r["gave_up"]) == (r["verify_planned"], 0, r["verify_planned"], False)  # a
+    # note to check again costs as a check does (sim since the review of 2026-11-30)
     assert r["verify_types"] == {"finding": 12} and r["dream"]["done"] == 0 and not r["idle"]
 
 
@@ -87,7 +88,7 @@ def test_verify_take_gets_list_length_and_units_left(tmp_path):
 def test_dream_is_done_only_when_asked_and_when_verify_is_done(tmp_path):
     life, r = sleep_of(tmp_path, ["finding"] * 30, Sleeper("dreams", dream=True, link_share=1.0))
     dr = r["dream"]
-    assert dr["listed"] > 0 and dr["done"] == dr["listed"] == dr["linked"] and r["units"] == 30 + dr["done"]
+    assert dr["listed"] > 0 and dr["done"] == dr["listed"] == dr["linked"] and r["units"] == r["verify_planned"] + dr["done"]
     linked = [n for n in (Vault(life.root).read(rel) for rel in sim.notes_dir(life.root).values()) if n.targets]
     assert len(linked) == 2 * dr["linked"]  # both notes of a pair got the link
     (tmp_path / "b").mkdir()

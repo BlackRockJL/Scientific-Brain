@@ -83,7 +83,7 @@ def test_the_old_values_have_no_effect_anywhere(tmp_path):
         a, b = sb(old, *args), sb(clean, *args)
         assert a[0] == b[0] == 0, args
         assert body(a[1]) == body(b[1]), args  # min_coverage = 0.99, sleep_budget = 1 ... change nothing
-    assert "touched: 11 of 40" in sb(old, "sleep", "plan")[1]
+    assert "touched: 10 of 40" in sb(old, "sleep", "plan")[1]  # sb 0.3.9 F7: no fresh check is listed again
     assert sb(old, "new", "finding", "a-long-slug-name", "-p", "heat", "--why", "own measurement")[0] == 0  # new_per_day = 0 would warn at once
 
 
@@ -146,7 +146,7 @@ def test_broken_lines_in_sleep_tsv_are_skipped(tmp_path):
     write_log(v, "sleep.tsv", "garbage", "", "\t\t\t", "2026-13-01T12:00\t1", "x\t1\t2\t3\t4\t5\t6\ts\t1\t0", f"{ago(3)}T12:00\t0\t0\t0\t0\t0\t0\tok\t40\t0",
               "2026-11-08T25:99\t1")
     assert usage.last_sleep(Vault(v)) == TODAY - timedelta(3)
-    assert usage.budget(Vault(v)) == 50
+    assert usage.plan_size(Vault(v)) == 50
     battery(v)
     out = sb(v, "stats")[1]
     assert "a sleep takes 50 items" in out and "last sleep: " in out
@@ -178,7 +178,7 @@ def test_scores_and_events_on_empty_logs_and_missing_files(tmp_path):
         (v / ".sb" / name).unlink(missing_ok=True)
     vv = Vault(v)
     assert usage.events(vv) == {} and usage.seeds(vv) == {} and usage.renames(vv) == {} and usage.last_sleep(vv) is None
-    assert usage.budget(vv) == 40 and usage.learned(vv, TODAY)[""] == 90.0 and sleep.rejected(vv) == {}
+    assert usage.plan_size(vv) == 40 and usage.learned(vv, TODAY)[""] == 90.0 and sleep.rejected(vv) == {}
     assert len(usage.scores(vv, TODAY)) == 8  # every note rests its prior from its creation
     battery(v)
 

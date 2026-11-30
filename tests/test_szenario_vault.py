@@ -208,7 +208,11 @@ def test_the_same_history_gives_the_same_sleep_size_in_every_layout(tmp_path):
     got = {}
     for gen in ("g2", "g3", "g4", "g5", "cut"):
         v = make_vault(tmp_path / gen)
-        write_log(v, "sleep.tsv", *(log_row(gen, stamp(d), size=s, left=left) for d, s, left in ((5, 40, 25), (4, 30, 12), (3, 25, 20))))
+        # the part columns of g4, g5 and cut carry the same history: size and left split over inbox and verify, both left
+        # unfinished (time ran out), so they say what the total columns say (the default parts of log_row would not)
+        write_log(v, "sleep.tsv", *(log_row(gen, stamp(d), size=s, left=left, parts=((s // 2, s // 2, left // 2),
+                                                                                    (s - s // 2, s - s // 2, left - left // 2), (0, 0, 0)))
+                                    for d, s, left in ((5, 40, 25), (4, 30, 12), (3, 25, 20))))
         got[gen] = due_at(run_ok(v, "stats"))
     assert len(set(got.values())) == 1, got
 
@@ -706,12 +710,30 @@ def pseudo_words(rng, n):
     return words, list(accumulate(1 / (i + 3) for i in range(n)))
 
 
-def build_big(root):
+SYLLABLES = "ba be bi bo da de di do fa fe fi ga ge gi ha he hi ka ke ki la le li lo ma me mi mo na ne ni no pa pe pi ra re ri ro sa se si so ta te ti to ve vi zu".split()
+ENDINGS = "ung keit heit ation ierung lich isch tion ment ing ent er en es ter tat".split()
+
+
+def natural_words(rng, n):
+    """Words built from the syllables and endings of German and English, so that their trigrams recur across the vocabulary
+    as they do in prose; a random string of letters has hardly a trigram in common with another, which is why a vault of
+    those answers every index question quickly (the real vault, 22 to 50 ms)."""
+    seen = set()
+    while len(seen) < n:
+        seen.add("".join(rng.choices(SYLLABLES, k=rng.randint(1, 3))) + rng.choice(ENDINGS if rng.random() < 0.8 else "snet"))
+    words = sorted(seen)
+    rng.shuffle(words)
+    return words, list(accumulate(1 / (i + 3) for i in range(n)))
+
+
+def build_big(root, natural=False):
     """2719 notes in the real mix of types and projects, 430 words each, 6 links each, a use for nearly every note, a
-    working inbox; all checked once (baseline), then 25 edited: the verify queue of a normal day."""
+    working inbox; all checked once (baseline), then 25 edited: the verify queue of a normal day. Words are random
+    strings, or with natural=True built from syllables so that the trigram lists of the index are as long as in prose."""
     rng = random.Random(1)
-    gw, gc = pseudo_words(rng, 20000)
-    dom = {p: pseudo_words(rng, 800) for p in PROJECTS}
+    make = natural_words if natural else pseudo_words
+    gw, gc = make(rng, 20000)
+    dom = {p: make(rng, 800) for p in PROJECTS}
     types = [t for t, c in MIX.items() for _ in range(c)]
     projs = [p for p, c in PROJECTS.items() for _ in range(c)]
     projs += ["SW"] * (len(types) - len(projs))
@@ -765,6 +787,31 @@ def big_source(tmp_path_factory):
 def big(big_source, tmp_path):
     dst = tmp_path / "big"
     clone(big_source, dst)
+    return dst
+
+
+@pytest.fixture(scope="module")
+def prose_source(tmp_path_factory):
+    """The big vault once more, with words built from syllables (`natural_words`): the trigram lists of its index are as long
+    as in prose, which is where an index question costs 22 to 50 ms and a plan of 50 of them most of its time (Z9, 29 November)."""
+    if resource is None:
+        pytest.skip("needs POSIX locks and rlimits")
+    base = tmp_path_factory.getbasetemp()
+    shared = (base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base) / "sb-prose-vault"
+    shared.mkdir(exist_ok=True)
+    with open(shared / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (shared / "ready").exists():
+            with build_env():
+                build_big(shared / "vault", natural=True)
+            (shared / "ready").write_text("ok")
+    return shared / "vault"
+
+
+@pytest.fixture
+def prose(prose_source, tmp_path):
+    dst = tmp_path / "prose"
+    clone(prose_source, dst)
     return dst
 
 
@@ -825,6 +872,25 @@ def test_z9_the_plan_after_two_weeks_without_a_sleep_takes_under_five_seconds(bi
     assert_plan_within(big, 5.0, "last sleep 14 days ago")
 
 
+def test_z9_the_plan_after_a_month_without_a_sleep_takes_under_five_seconds(big):
+    """A long break: the last sleep is 31 days back, every note is compared with its neighbours again and a wave of notes has
+    faded (audit 29 November: 36 to 57 s at 2723 notes)."""
+    sleeps_ago(big, [1000, 744])
+    assert_plan_within(big, 5.0, "last sleep 31 days ago")
+
+
+def test_z9_the_plan_over_prose_like_text_takes_under_five_seconds(prose):
+    """The normal day of the first Z9 test on words whose trigrams recur, as in prose (real vault: 4.7 s CPU on average,
+    33 of 101 plans over 5 s in steady operation)."""
+    sleeps_ago(prose, [250, 120, 50, 10])
+    assert_plan_within(prose, 5.0, "prose-like words, last sleep 10 hours ago")
+
+
+def test_z9_the_plan_over_prose_like_text_after_a_month_takes_under_five_seconds(prose):
+    sleeps_ago(prose, [1000, 744])
+    assert_plan_within(prose, 5.0, "prose-like words, last sleep 31 days ago")
+
+
 def test_z9_the_first_plan_after_an_import_takes_under_five_seconds(big):
     """The first sleep on a vault that has never slept compares every note with the others."""
     (big / ".sb" / "sleep.tsv").unlink(missing_ok=True)
@@ -838,6 +904,91 @@ def test_z9_a_lost_index_is_rebuilt_inside_the_hook_timeout(big):
     limit = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][0]["timeout"]
     cpu, code, out, err = timed(big, "hook", "session-start", cpu_limit=limit)
     assert code == 0 and cpu < limit / 2, f"rebuilding the index took {cpu:.1f} s CPU, the hook timeout is {limit} s"
+
+
+def per_term_reference(idx, terms, cover, limit=5):
+    """What `Index.search` gave before it read the coverage from the ranked rows: the ranked rows filtered by the counts of one
+    index scan for each term (`_hits`)."""
+    good, _ = ix.prepare(terms, True)
+    w, args = idx._where(("notes",), None)
+    cov = idx._hits(good, [], ("notes",), None)
+    need = idx._need(good, cover)
+    cur = idx.db.execute(f"SELECT rowid, rslug, project, type, location, rtitle, rgist, rcue FROM fts WHERE fts MATCH ? AND {w}"
+                         f" ORDER BY {ix.RANK}, rslug, project, location", (ix.COLS + "(" + " OR ".join(map(ix.quote_term, good)) + ")", *args))
+    return [r[1:] for r in cur if need <= 1 or cov[r[0]] >= need][:limit]
+
+
+def test_a_search_with_coverage_returns_what_one_index_scan_per_term_counts(prose):
+    """The coverage is read from the rows in the order of their rank, not counted by a scan of the index for every term (eight
+    scans a question): same rows, same order, at every coverage."""
+    rng = random.Random(5)
+    idx = ix.Index(Vault(prose))
+    idx.refresh()
+    notes = sorted((prose / "notes").rglob("*.md"))
+    found = 0
+    for _ in range(25):
+        words = sorted(set(re.findall(r"[a-z]{4,}", rng.choice(notes).read_text(encoding="utf-8"))))
+        terms = rng.sample(words, 8)
+        for cover in (0.2, 0.5, 1.0):
+            got = idx.search(terms, ("notes",), None, 5, cover)[0]
+            assert got == per_term_reference(idx, terms, cover), (terms, cover)
+            found += bool(got)
+    assert found > 30, "the queries find too little to show anything"
+
+
+def test_a_term_in_text_that_fold_left_in_capitals_still_counts_for_the_coverage(tmp_path):
+    """NFKD turns the superscript T of F^T into a capital T after the lower casing; the tokenizer reads capitals as lower case,
+    so the index finds `ftx` there and the coverage check on the rows has to as well."""
+    v = init_vault(tmp_path)
+    add_note(v, "con-transpose", type="concept", project="heat", title="Matrix transpose", cue="transpose",
+             gist="The transpose of a matrix.", body="\nThe product F\u1d40x equals the tail.\n")
+    idx = ix.Index(Vault(v))
+    idx.refresh()
+    assert idx.count(["ftx", "tail"], ("notes",)) == 1
+    assert [r[0] for r in idx.search(["ftx", "tail"], ("notes",), None, 5, 1.0)[0]] == ["con-transpose"]
+
+
+def fts_segments(vault) -> int:
+    """Number of FTS5 segments of the index (the structure record, row 10 of fts_data: a 4-byte cookie, then the varints for
+    the levels, the segments and the write counter)."""
+    db = sqlite3.connect(index_file(vault))
+    try:
+        block = db.execute("SELECT block FROM fts_data WHERE id=10").fetchone()[0]
+    finally:
+        db.close()
+    i = 4
+    out = []
+    for _ in range(2):
+        v = 0
+        for k in range(9):
+            c = block[i]
+            i += 1
+            v = (v << 8 | c) if k == 8 else (v << 7 | c & 0x7F)
+            if k == 8 or not c & 0x80:
+                break
+        out.append(v)
+    return out[1]
+
+
+def test_an_index_built_from_nothing_is_merged_into_one_segment(prose):
+    """A query reads every segment of a trigram's list; an index built in one transaction holds 23 of them at 2700 notes unless
+    it is merged (a ranked question 40 % slower, a plan 1.5 s: Z9, 29 November)."""
+    for f in index_file(prose).parent.glob("index.sqlite*"):
+        f.unlink()
+    ix.Index(Vault(prose)).refresh()
+    assert fts_segments(prose) == 1
+
+
+def test_a_sleep_begins_with_the_index_merged_into_one_segment(tmp_path):
+    """Every edit adds a segment; the plan that follows `sleep begin` asks the index some fifty questions, so begin merges them."""
+    v = make_vault(tmp_path)
+    run_ok(v, "stats")
+    for n in range(4):
+        add_note(v, f"con-edit-{n}", type="concept", project="heat", title=f"Edit {n}", cue="edit", gist=f"Edit number {n}.")
+        run_ok(v, "stats")  # one more segment per sync that finds a change
+    assert fts_segments(v) > 1
+    run_ok(v, "sleep", "begin")
+    assert fts_segments(v) == 1
 
 
 # ---------------------------------------------------------------- isolation

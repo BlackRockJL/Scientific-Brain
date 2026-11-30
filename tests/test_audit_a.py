@@ -7,6 +7,8 @@ from helpers import add_note, init_vault, make_vault, sb, write_log, via
 
 from scientific_brain import inbox, sleep
 from scientific_brain.vault import SbError, Vault
+from pathlib import Path
+
 
 TODAY = date(2026, 11, 8)
 
@@ -62,9 +64,10 @@ def test_B3_a_duplicated_inbox_id_expires_once(tmp_path):
     parallel sessions or merged by a sync tool) gets two 'expired' rows and counts twice in `sleep done`. Soll: one line."""
     v = init_vault(tmp_path)
     row = "aaaaaa\t2026-09-01\tp\t\tstale remark about zeolites"
-    write_log(v, "inbox.tsv", row, row)
+    write_log(v, "inbox.tsv", row, row, "bbbbbb\t2026-11-07\tp\t\tfresh remark about pendulums")
     sb(v, "sleep", "begin")
     sb(v, "sleep", "plan")
+    sb(v, "inbox", "resolve", "bbbbbb", "--drop")  # the sleeper went past the due line (F8)
     code, out, _ = sb(v, "sleep", "done", "dup")
     assert code == 0 and "1 expired" in out, out
     assert (v / ".sb" / "inbox-done.tsv").read_text().count("expired") == 1
@@ -139,7 +142,7 @@ def test_B8_the_plan_is_the_same_for_every_scan_order(tmp_path, monkeypatch):
     v = init_vault(tmp_path)
     for i, w in enumerate(("quokka", "zebra", "walrus", "ocelot", "tapir", "badger")):
         add_note(v, f"note-{w}", project="p", title=f"Topic about {w}", cue=f"{w} habitat", gist=f"Gist: {w}.")
-    monkeypatch.setattr(usage, "budget", lambda _v: 3)
+    monkeypatch.setattr(usage, "B0", 3)  # a binding plan size
     first = verify_a(v)
     orig = V.scan
     monkeypatch.setattr(V, "scan", lambda self, loc: dict(reversed(list(orig(self, loc).items()))))
@@ -303,11 +306,13 @@ def test_a_pair_linked_and_rejected_counts_once_as_linked(tmp_path):
 
 def test_an_unreadable_inbox_date_is_very_old_and_due(tmp_path):
     v = init_vault(tmp_path)
-    write_log(v, "inbox.tsv", "zzzzzz\tnot-a-date\tp\t\tremark of unknown age about zeolites")
+    write_log(v, "inbox.tsv", "zzzzzz\tnot-a-date\tp\t\tremark of unknown age about zeolites",
+              "zzzzzzz\tnot-a-date\tp\t\tanother remark of unknown age about quarks")
     assert inbox.age(inbox.lines(Vault(v))[0], TODAY) > 30
-    assert len(inbox.undecided(Vault(v), TODAY)) == 1
+    assert len(inbox.undecided(Vault(v), TODAY)) == 2
     sb(v, "sleep", "begin")
     assert " DUE:" in sb(v, "sleep", "plan")[1]
+    assert sb(v, "inbox", "resolve", "zzzzzzz", "--drop")[0] == 0  # listed after zzzzzz: the sleeper went past it (F8)
     out = sb(v, "sleep", "done", "x")[1]
     assert "1 expired" in out and "expired zzzzzz:" in out
 
@@ -315,9 +320,11 @@ def test_an_unreadable_inbox_date_is_very_old_and_due(tmp_path):
 def test_an_expired_line_can_still_be_resolved(tmp_path):
     v = init_vault(tmp_path)
     add_note(v, "a-note", project="p")
-    write_log(v, "inbox.tsv", "aaaaaa\t2026-09-01\tp\t\tstale remark about zeolites", "bbbbbb\t2026-09-01\tp\t\tother stale remark about quarks")
+    write_log(v, "inbox.tsv", "aaaaaa\t2026-09-01\tp\t\tstale remark about zeolites", "bbbbbb\t2026-09-01\tp\t\tother stale remark about quarks",
+              "cccccc\t2026-11-07\tp\t\tfresh remark about pendulums")
     sb(v, "sleep", "begin")
     sb(v, "sleep", "plan")
+    sb(v, "inbox", "resolve", "cccccc", "--drop")  # the sleeper went past both due lines (F8)
     assert "2 expired" in sb(v, "sleep", "done", "x")[1]
     assert "aaaaaa" not in sb(v, "inbox")[1]
     assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "a-note")[0] == 0

@@ -86,7 +86,7 @@ def test_many_forget_candidates_warn_when_sleeps_decide_few(tmp_path, monkeypatc
 def test_fading_section_names_the_learned_values_and_the_budget(tmp_path):
     v = make_vault(tmp_path)
     vv = Vault(v)
-    lr, b = usage.learned(vv, TODAY), usage.budget(vv)
+    lr, b = usage.learned(vv, TODAY), usage.plan_size(vv)
     text = sb(v, "review")[1].split("## Fading")[1].split("## Structure")[0]
     assert f"a new note rests {lr['']:.0f} days (" in text and f"a sleep takes {b} items" in text
     assert all(f"{t} {x:.0f}" in text for t, x in lr.items() if t)

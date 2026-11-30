@@ -232,6 +232,12 @@ def test_a_waiting_line_returns_due_after_30_days_and_expires_only_when_a_plan_s
     code, _, err = sb(v, "inbox", "resolve", a, "--wait")
     assert code == 2 and "due" in err
     out = sim.run(v, "sleep", "done", "due line left open")
+    assert ", 0 expired" in out and open_n(v) == 1  # F8: the sleeper did not go past it, so it waits; no line is lost (Z7)
+    c = cap(v, "third thought about the restart length")
+    sim.run(v, "sleep", "begin")
+    assert plan_ids(sim.run(v, "sleep", "plan")) == [a, c]
+    sim.run(v, "inbox", "resolve", c, "--drop")  # the sleeper went past the due line: now it expires
+    out = sim.run(v, "sleep", "done", "due line passed over")
     assert f"expired {a}" in out and open_n(v) == 0
     assert a in sim.run(v, "inbox", "--expired") and "expired" in sim.run(v, "recall", "--inbox", "ghost", "preconditioner")
 
@@ -251,7 +257,9 @@ def test_no_inbox_line_expires_unless_a_plan_listed_it(tmp_path, monkeypatch):
         at(monkeypatch, START + timedelta(days=k + 1))
         sim.run(v, "sleep", "begin")
         shown = plan_ids(sim.run(v, "sleep", "plan"))
-        sim.run(v, "sleep", "done", "settled nothing")
+        if shown:  # the sleeper settles the last line listed and so went past the lines before it (F8: only those expire)
+            sim.run(v, "inbox", "resolve", shown[-1], "--drop")
+        sim.run(v, "sleep", "done", "settled the last listed line")
         gone = {r[0] for r in inbox.expired(Vault(Path(v)))}
         assert gone <= seen | set(shown), f"sleep {k}: expired without being listed: {sorted(gone - seen - set(shown))[:5]}"
         seen |= set(shown)
@@ -535,11 +543,12 @@ def test_archive_and_restore_never_overwrite_a_note_with_the_same_slug(tmp_path)
 def test_a_failed_write_while_verifying_can_be_repeated_and_loses_no_verification(tmp_path, monkeypatch):
     """Marking three notes verified fails at the second: nothing broken or left over, the same command later marks all three."""
     v, slugs, rng, vocab = calm_vault(tmp_path, n=4)
-    slugs, other = slugs[:3], slugs[3]  # the fourth stays checked: the neighbour named by --via
+    slugs = slugs[:3]
     for s in slugs:
         sim.edit_note(v, sim.notes_dir(v)[s], "Changed after the check.", "2026-11-02")
     sim.run(v, "sleep", "begin")
     sim.run(v, "sleep", "plan")
+    other = via(v, *slugs)  # what all three may name: their common source (F7: not any note)
     with monkeypatch.context() as m:
         fsync_fails_at(m, 2)
         code, _, err = sb(v, "sleep", "verified", *slugs, "--via", other)
@@ -666,6 +675,7 @@ def sleep_with_plan(tmp_path, monkeypatch, changed):
 
 def test_use_of_the_main_session_counts_during_a_sleep_and_the_sleepers_own_work_does_not(tmp_path, monkeypatch):
     """While a sleep runs, recall, show and a hand edit of the user count after it ends; checking a planned note does not."""
+    monkeypatch.setattr(usage, "B0", 3)  # a short plan: notes to check again (F7) do not name the whole vault
     v, slugs, plan = sleep_with_plan(tmp_path, monkeypatch, changed=[3])
     free = [s for s in slugs if s not in plan][:3]  # notes the plan does not name
     assert slugs[3] in plan and len(free) == 3, plan
