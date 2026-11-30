@@ -1,6 +1,6 @@
 {
   "name": "scientific-brain",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Skills, a sleep agent and hooks for the Scientific Brain CLI (sb). Install the CLI separately: pipx install git+https://github.com/BlackRockJL/Scientific-Brain@refs/tags/v0.3.9",
   "author": { "name": "BlackRockJL" },
   "license": "MIT",
