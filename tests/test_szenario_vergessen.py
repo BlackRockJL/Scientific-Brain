@@ -176,11 +176,12 @@ def test_a_note_nobody_uses_is_archived_within_a_year_whatever_the_sleeper_vetoe
     assert not late, f"{len(late)} of {N_UNUSED} unused notes are still there after {YEAR} days (day archived, days listed): {dict(list(late.items())[:6])}"
 
 
-def test_a_note_nobody_uses_is_offered_at_most_twice(world):
-    """Z8: a veto holds a note once; the next time it is offered without use in between it goes (listed at most twice)."""
+def test_a_note_nobody_uses_is_offered_at_most_three_times(world):
+    """Z8: a veto holds a note for the full rest a review would give; offered again unused after that it goes (vetoed while
+    the bet runs, listed at most three times)."""
     w = world["veto"]
-    more = {s: w["listed"][s] for s in w["unused"] if len(w["listed"][s]) > 2}
-    assert not more, f"{len(more)} notes were offered more than twice (days offered): {dict(list(more.items())[:6])}"
+    more = {s: w["listed"][s] for s in w["unused"] if len(w["listed"][s]) > 3}
+    assert not more, f"{len(more)} notes were offered more than three times (days offered): {dict(list(more.items())[:6])}"
 
 
 def test_notes_in_use_are_never_offered_for_forgetting_in_a_year(world):

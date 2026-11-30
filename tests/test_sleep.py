@@ -186,19 +186,24 @@ def test_veto_counts_as_use_and_is_logged(tmp_path):
 
 
 def test_a_second_veto_without_use_since_the_first_is_refused(tmp_path, monkeypatch):
-    """F3: a veto bets the note is needed; one vetoed before and not used by work since is archived or kept by use."""
+    """F3: a veto bets the note is needed over the full rest a review would give; while that runs a further veto is taken,
+    once it ran out unused the note is archived or kept by use."""
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
     assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers is still the reference we cite")[0] == 0
     sb(v, "sleep", "done", "first")
-    monkeypatch.setenv("SB_TODAY", "2026-11-20")
+    monkeypatch.setenv("SB_TODAY", "2026-11-20")  # the bet is open: no verdict yet
+    sb(v, "sleep", "begin")
+    assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers remains the stability reference")[0] == 0
+    sb(v, "sleep", "done", "second")
+    monkeypatch.setenv("SB_TODAY", "2027-11-20")  # a year without use: the first veto's rest ran out, the bet is lost
     sb(v, "sleep", "begin")
     code, _, err = sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers remains the stability reference")
     assert code == 2 and "veto is spent" in err and "archive" in err
-    sb(v, "sleep", "done", "second")
+    sb(v, "sleep", "done", "third")
     with open(v / ".sb" / "usage.tsv", "a", encoding="utf-8") as f:  # work reads it: the bet was won, a new veto may follow
-        f.write("2026-11-21\twork\tshow\tmorton-mayers-assessment\n")
-    monkeypatch.setenv("SB_TODAY", "2026-11-22")
+        f.write("2027-11-21\twork\tshow\tmorton-mayers-assessment\n")
+    monkeypatch.setenv("SB_TODAY", "2027-11-22")
     sb(v, "sleep", "begin")
     assert sb(v, "sleep", "veto", "morton-mayers-assessment", "Morton and Mayers remains the stability reference")[0] == 0
 

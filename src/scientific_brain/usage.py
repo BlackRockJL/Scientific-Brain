@@ -176,38 +176,53 @@ def events(v: Vault, ignore_sync: bool = False, now: date | None = None, veto=No
     return out
 
 
+def bet_end(rest, s: str, base: dict, day: date) -> date | None:
+    """The day the bet of s's veto on day is lost unless work used s before: the end of the full rest a review on that day
+    gives (uses up to then counted), None for a note not in notes/ (the bet stays open)."""
+    st = rest(s, {d: q for d, q in base.get(s, {}).items() if d <= day} | {day: 1.0})
+    return None if st is None else st[1] + timedelta(days=math.floor(st[0]) + 1)
+
+
+def veto_spent(v: Vault, slug: str, day: date, today: date) -> bool:
+    """Whether slug's veto on day has lost its bet by today (`bet_end`): a further veto is refused only then."""
+    rel = v.find(slug, ("notes",))
+    if not rel:
+        return True
+    n, sd, s0 = v.read(rel), seeds(v, today), learned(v, today)
+    typ = n.get("type")
+    try:
+        created = date.fromisoformat(n.get("created"))
+    except ValueError:
+        created = day
+    seed = (sd[slug][0], seed_rest(sd[slug][1], typ)) if slug in sd and sd[slug][0] <= today else None
+    end = bet_end(lambda s, days: replay(days, created, s0.get(typ, s0[""]), seed), slug, events(v, now=today, veto=False), day)
+    return end is not None and end <= today
+
+
 def veto_strength(v: Vault, today: date, base: dict, rest) -> dict:
     """(current slug, day) -> strength q of each veto up to today, for `replay`. A veto bets that its note is still needed:
     q is the share of the earlier vetoes, decided before it, after which work used the note before it was a candidate
     again; before the first is decided, a recall hit's (RECALL). A veto is won at the first use by work after it (base:
-    `events` without vetoes), lost once its note is a candidate again: vetoed again or archived, or, with neither, once the
-    rest the veto gave it ran out (rest: function (slug, {day: strength}) -> (S, last), None for a note not in notes/). So
-    vetoes of notes that work does not need make the next veto worth little, and a sleeper whose vetoes hold keeps notes
-    longer."""
-    cur, vetoes, gone = renamer(v), {}, {}
+    `events` without vetoes), lost once the full rest a review on its day would give ran out unused (`bet_end`; rest:
+    function (slug, {day: strength}) -> (S, last), None for a note not in notes/). A note vetoed again or archived before
+    that leaves the bet open: a veto judged by the short rest its own small q gave would lose before any use could come,
+    and q would spiral to 0. So vetoes of notes that work does not need make the next veto worth little, and a sleeper
+    whose vetoes hold keeps notes longer."""
+    cur, vetoes = renamer(v), {}
     for i, (d, _, kind, slug) in enumerate(v.rows("usage.tsv", 4)):
-        if kind in ("veto", "archive"):
+        if kind == "veto":
             try:
                 day = date.fromisoformat(d)
             except ValueError:
                 continue
             if day <= today:
-                (vetoes if kind == "veto" else gone).setdefault(cur(slug, i, day), set()).add(day)
+                vetoes.setdefault(cur(slug, i, day), set()).add(day)
     out, pending, won, n = {}, [], 0, 0  # pending: heap of (day decided, won) not yet before the veto at hand
     for day, s in sorted((d, s) for s, ds in vetoes.items() for d in ds):
         while pending and pending[0][0] < day:
             won, n = won + heapq.heappop(pending)[1], n + 1
         out[s, day] = won / n if n else RECALL
-        ends = [d for d in vetoes[s] if d > day] + [d for d in gone.get(s, ()) if d >= day]
-        if not ends:  # the note's last veto and not archived: its rest after the veto ends the bet
-            days = {d: q for d, q in base.get(s, {}).items() if d <= day}
-            only = {}  # veto days without a stronger use: there the veto acts with its q alone
-            for d in vetoes[s]:
-                if out[s, d] > days.get(d, 0.0):
-                    days[d] = only[d] = out[s, d]
-            if (st := rest(s, days, only)) is not None:
-                ends.append(st[1] + timedelta(days=math.floor(st[0]) + 1))  # its fade day
-        end = min(ends, default=None)
+        end = bet_end(rest, s, base, day)
         use = min((d for d in base.get(s, ()) if day < d <= today), default=None)
         if use is not None and (end is None or use <= end):
             heapq.heappush(pending, (use, 1))

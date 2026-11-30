@@ -97,7 +97,7 @@ by themselves, so maintenance cannot keep notes alive. `sb` cannot tell the slee
 sleep's calls are logged as sleep and `sleep done` gives `recall` and `show` back as use of the work session only for notes
 that are neither named by a plan of the sleep (read after its first plan; the marker `planrow` holds the usage rows before it) nor
 claimed by the sleep nor forgetting candidates (judged before anything is given back). The sleeper reads exactly those, the notes of its lists and
-the candidates it is to forget, and a read there must neither keep a candidate alive nor reopen the once-only veto (FB 1: a `show` of a
+the candidates it is to forget, and a read there must neither keep a candidate alive nor reopen a spent veto (FB 1: a `show` of a
 listed candidate counted as full use, so the note left the candidates and a second veto was taken). A read before the first plan, or of a note
 outside every plan, is the user's other session (E3) and is given back. The price: a parallel session's read of a planned note
 or a candidate during the sleep is lost; a lost read of a candidate shows again as a candidate in the next plan. An edit of a note the plan names lapses (taken for the
@@ -115,8 +115,9 @@ candidate. Uses logged before a note's `created` date (an imported history) coun
 clock without growth, so no note is forgotten before it is `S` days old. Uses and seed rows dated after today are a wrong
 clock and are left out. A review shortly before forgetting raises `S` by half, reviews in quick succession add almost nothing.
 A veto is a bet that the note is still needed. Its strength q is the share of the earlier vetoes, decided before it,
-after which work used the note before it was a candidate again; a veto is decided at that use (won) or once the note is
-vetoed again, archived, or its rest after the veto runs out (lost). Before any is decided a veto weighs a recall hit.
+after which work used the note before it was a candidate again; a veto is decided at that use (won) or once the full rest a review on the veto's day
+would give runs out unused (lost); vetoed again or archived before that, the bet stays open (judged by the short rest its own
+small q gave, a veto lost before any use could come, and q spiralled to 0: notes used every 50 to 60 days were archived, J_vergleich). Before any is decided a veto weighs a recall hit.
 So vetoes of notes nobody needs make the next veto worth little, and one of q = 0 only restarts the rest. A half review must not cost what a later one gains: until the next full review the replay keeps the
 states of the histories that skip the half reviews and grows the best of them, so one more use, or a stronger one,
 never lowers `S` or `R`. With a fixed weight per event, as before, a kept note came back after a quarter of its horizon and the
@@ -174,8 +175,8 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
   (linked parts of one topic are not duplicates), and it was not judged unrelated (`sb sleep unrelated`) lately: such a
   pair rests like a rejected dream pair.
 - **Forget:** the candidates, lowest retrievability first. A veto keeps one for the strength vetoes have earned (see
-  Stability). A second veto of a note that work did not use since the first is refused: the bet was lost, the note is
-  archived or kept by use. The reason must say why the note's content still holds: sb refuses a reason given before for another note (folded
+  Stability). A further veto of a note that work did not use within the full rest its first veto bet on is refused: the bet was
+  lost, the note is archived or kept by use. The reason must say why the note's content still holds: sb refuses a reason given before for another note (folded
   words compared; a stock sentence fits every note, so it checks none) and one that names no word of the note's own
   title or cue once links and slugs of other notes are taken out (the word of the reason has to begin with it). "The
   main note links to it" holds for every part note split off and says nothing about whether its content holds; a part

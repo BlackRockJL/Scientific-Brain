@@ -81,9 +81,9 @@ def test_a_note_nobody_uses_is_archived_within_a_year_although_the_sleeper_reads
                 gone[s] = k
         sim.run(root, "sleep", "done", f"day {k}")
     late = {s: (gone.get(s), seen[s]) for s in slugs if gone.get(s, YEAR + 1) > YEAR}
-    more = {s: seen[s] for s in slugs if len(seen[s]) > 2}
+    more = {s: seen[s] for s in slugs if len(seen[s]) > 3}  # vetoed while the first veto's bet runs, then archived
     assert not late, f"{len(late)} of {N} notes are still there after {YEAR} days (day archived, days offered): {late}"
-    assert not more, f"notes offered more than twice (days offered): {more}"
+    assert not more, f"notes offered more than three times (days offered): {more}"
 
 
 def test_a_read_of_a_candidate_before_the_plan_is_no_use_either(tmp_path, monkeypatch):
@@ -113,7 +113,8 @@ def test_a_note_a_second_session_reads_during_a_sleep_is_used(tmp_path, monkeypa
 
 def test_a_read_before_the_plan_does_not_reopen_the_once_only_veto(tmp_path, monkeypatch):
     """The sleeper reads a candidate before any plan names it and vetoes it in the same sleep: the read is no use, so the veto
-    stays spent. In the next sleep a second veto of that note is refused (the read had counted as use after the veto)."""
+    stays unused. Once the veto's full rest ran out, a further veto of that note is refused (the read had counted as use
+    after the veto and reopened it)."""
     root, day0, slugs = vault(tmp_path, monkeypatch)
     sim.run(root, "sleep", "begin")
     y = [x[0] for x in usage.forget_candidates(Vault(root), usage.today())][0]
@@ -121,7 +122,7 @@ def test_a_read_before_the_plan_does_not_reopen_the_once_only_veto(tmp_path, mon
     reason = REASON.format(" ".join(sim.title_words(root, y)))
     sim.run(root, "sleep", "veto", y, reason)
     sim.run(root, "sleep", "done", "read and vetoed")
-    monkeypatch.setenv("SB_TODAY", f"{day0 + timedelta(days=CYCLE)}T10:00")
+    monkeypatch.setenv("SB_TODAY", f"{day0 + timedelta(days=365)}T10:00")  # past the full rest of the veto
     sim.run(root, "sleep", "begin")
     code, _, err = sim.sb(root, "sleep", "veto", y, reason + " still")
     assert code != 0 and "spent" in err, f"a second veto of {y} was taken after a read in the sleep of the first: {code} {err}"

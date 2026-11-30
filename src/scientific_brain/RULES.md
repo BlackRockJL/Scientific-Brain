@@ -81,7 +81,7 @@ sleep agent. It works in this order:
    - Condense: for each near-duplicate pair merge into one note and archive the other with `--why superseded
      --superseded-by`, or keep both with sharper titles and cues.
    - Forget: archive each candidate with `--why faded`, or keep it with `sb sleep veto <slug> "one sentence"`
-     on why its content holds. No veto twice without use.
+     on why its content holds. Refused once its veto's bet is lost.
      Work candidates marked left over first.
    - Dream: link a pair (with a why) if they meet in substance, not only in words; else `sb sleep unrelated`.
 3. `sb sleep done "one-line summary"` expires due inbox lines you passed over, logs the sleep, prints a summary

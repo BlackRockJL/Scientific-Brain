@@ -974,8 +974,8 @@ def veto(v: Vault, slug: str, reason: str, day: date):
     """Keep a forget candidate. The reason must say why its content still holds: it names something of the note's own
     title or cue (links and slugs of other notes do not count: that a note is linked says nothing about its content),
     and it was never given for another note (a stock sentence fits every note, so it checks none). A veto bets the note
-    is still needed (`usage.veto_strength`): a note vetoed before and not used by work since is refused, since the bet
-    was lost; it is archived or kept by use."""
+    is still needed (`usage.veto_strength`): a note vetoed before, not used by work since and past the full rest of that
+    veto (`usage.veto_spent`) is refused, since the bet was lost; it is archived or kept by use."""
     if not (rel := v.find(slug, ("notes",))):
         raise SbError(f"no note '{slug}' in notes/")
     if not clean(reason):
@@ -988,10 +988,10 @@ def veto(v: Vault, slug: str, reason: str, day: date):
         except ValueError:
             continue
         if kind == "veto":
-            last, used = d, False
+            last, used = (last if last and not used else d), False  # the first veto since the last use opened the bet
         elif caller == "work" and kind in ("create", "show", "edit", "recall") or caller == "sync" and kind == "edit":
             used = True
-    if last and not used:
+    if last and not used and usage.veto_spent(v, slug, date.fromisoformat(last), day):
         raise SbError(f"{slug} was vetoed on {last} and not used since: its veto is spent; archive it (`sb archive {slug} "
                       "--why faded`), or keep it by using it")
     why = said(reason)

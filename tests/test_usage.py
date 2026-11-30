@@ -121,11 +121,11 @@ def test_sleep_caller_does_not_count_except_veto(tmp_path, frozen):
 
 
 def test_a_veto_learns_its_strength_from_the_vetoes_before_it(tmp_path, frozen):
-    """F3: q of a veto is the share of earlier decided vetoes whose note work used before it was a candidate again. A note
-    vetoed again without use lost the bet: 90 -> 114.75 (q 1/2, t = 110; half the rest from the veto on) -> 142.43 (q 1/2:
-    the first is decided only that day) -> 142.43 (q 0: the first was lost, so the third changes nothing at all)."""
+    """F3: q of a veto is the share of earlier decided vetoes whose note work used before it was a candidate again. A bet is
+    decided only after the full rest a review on its day gives (139 days here); vetoed again before that it stays open, so
+    no veto has a verdict and each acts with RECALL: 90 -> 114.75 (q 1/2, t = 110) -> 142.43 -> 173.63."""
     root = vault_with(tmp_path, [("a", "finding", 200)], [(90, "sleep", "veto", "a"), (40, "sleep", "veto", "a"), (0, "sleep", "veto", "a")])
-    assert score(root, "a")[1] == pytest.approx(142.43489, rel=1e-6) and score(root, "a")[2] == TODAY - timedelta(days=111)
+    assert score(root, "a")[1] == pytest.approx(173.62687, rel=1e-6) and score(root, "a")[2] == TODAY - timedelta(days=87)
     for rows, want in (([(90, "sleep", "veto", "a")], 114.75), ([(90, "sleep", "veto", "a"), (40, "sleep", "veto", "a")], 142.43489)):
         (root / ".sb" / "usage.tsv").write_text("".join(f"{ago(d)}\t{c}\t{k}\t{s}\n" for d, c, k, s in rows), encoding="utf-8")
         assert score(root, "a")[1] == pytest.approx(want, rel=1e-6)

@@ -40,7 +40,7 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
 5. **Forget.** A candidate marked `left over` comes first (before the inbox). Archive each candidate with `--why faded`. Keep a note only if its content still holds and will
    clearly be needed; then `sb sleep veto <slug> "one sentence"` that says, for this note, why what it states still
    holds. A veto is a bet that work will need the note: it counts as much as your earlier vetoes proved right, and a
-   note vetoed before and not used since is refused; archive it. That other notes link to it, that a main note refers to it or that it belongs to a chain or a paper is no
+   note vetoed before and not used within the full rest that veto bet on is refused; archive it. That other notes link to it, that a main note refers to it or that it belongs to a chain or a paper is no
    reason: it is true of every part note split off. sb refuses a reason that names nothing of the note's title or cue,
    and one already given for another note. A part note whose main note marks its content as outdated (overtaken,
    refuted, superseded) is archived (`--why superseded --superseded-by <main>`, or `--why wrong`); only if it must stay
