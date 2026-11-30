@@ -113,7 +113,7 @@ def test_hook_does_not_announce_a_sleep_for_35_open_inbox_lines(tmp_path, monkey
     sb(v, "sleep", "done", "x")
     for i in range(35):
         sb(v, "capture", f"line number {i} unique{i}", "-p", "heat")
-    monkeypatch.setenv("SB_TODAY", "2026-11-09")
+    monkeypatch.setenv("SB_TODAY", "2026-11-08T18:00")  # six hours after the sleep the budget of 40 has decayed to 38.6
     assert "sleep due" not in sb(v, "hook", "session-start")[1]
 
 

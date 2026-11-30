@@ -299,9 +299,9 @@ def test_a_plan_worked_off_completely_with_work_held_back_enlarges_the_next_budg
     code, out, _ = sb(root, "sleep", "done", "all of what was planned")
     assert code == 0 and "left undone" not in out and sleep_rows(root)[-1][8:] == ["3", "0"]
     assert held_cols(root) == ["2", "0", "0"]  # two lines waited without room
-    assert usage.total_budget(Vault(root)) == 3 and usage.budget(Vault(root)) == 3  # F stays at B0: no ratchet
-    assert usage.budgets(Vault(root))[0] == {"inbox": 5}  # the part takes what waited: 3 done + 2 held
-    assert "a sleep takes 3 items" in sb(root, "stats")[1]
+    assert usage.total_budget(Vault(root)) == 3 and usage.budget(Vault(root)) == 5  # F stays at B0, the plan takes all that waited
+    assert usage.budgets(Vault(root))[0] == {}  # a finished part gets no limit: it takes what waits, within the capacity
+    assert "a sleep takes 5 items" in sb(root, "stats")[1]
 
 
 def test_a_plan_left_half_done_shrinks_the_threshold_to_what_was_done_and_keeps_the_capacity(tmp_path, monkeypatch):
@@ -351,19 +351,31 @@ def test_a_full_plan_of_work_is_due_five_hours_after_the_last_sleep_not_before(t
     assert due(root, work=full) is None
     write_log(root, "sleep.tsv", (ago(0).isoformat() + "T07:00", 0, 0, 0, 0, 0, 0, "s"))  # exactly five hours
     assert due(root, work=full) == "sleep due: 40 items waiting (inbox 10, verify 30)"  # zero queues stay out of the line
-    assert due(root, work={"inbox": 10, "verify": 29}) is None  # one short of the budget
-    assert due(root, inbox=40) == "sleep due: 40 items waiting"  # without queues: the inbox alone
-    assert due(root, inbox=39) is None
+    assert due(root, work={"inbox": 10, "verify": 28}) is None  # under the budget less five hours of a week: 38.8
+    assert due(root, work={"inbox": 10, "verify": 29}) == "sleep due: 39 items waiting (inbox 10, verify 29)"
+    assert due(root, inbox=39) == "sleep due: 39 items waiting"  # without queues: the inbox alone
+    assert due(root, inbox=38) is None
 
 
 def test_the_threshold_is_the_learned_budget(tmp_path):
     root = init_vault(tmp_path)
     log = [(ago(1).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s", 40, 0)]  # a full plan done: the next one takes 50
-    write_log(root, "sleep.tsv", *log)
-    assert due(root, work={"inbox": 49}) is None
-    assert due(root, work={"inbox": 50}) == "sleep due: 50 items waiting (inbox 50)"
-    write_log(root, "sleep.tsv", (ago(1).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s", 40, 8))  # shrunk to 32
-    assert due(root, work={"inbox": 32}) == "sleep due: 32 items waiting (inbox 32)" and due(root, work={"inbox": 31}) is None
+    write_log(root, "sleep.tsv", *log)  # a day after the sleep six sevenths of it make a sleep due: 42.9
+    assert due(root, work={"inbox": 42}) is None
+    assert due(root, work={"inbox": 43}) == "sleep due: 43 items waiting (inbox 43)"
+    write_log(root, "sleep.tsv", (ago(1).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s", 40, 8))  # shrunk to 32: 27.4
+    assert due(root, work={"inbox": 28}) == "sleep due: 28 items waiting (inbox 28)" and due(root, work={"inbox": 27}) is None
+
+
+def test_a_rest_under_the_budget_waits_days_not_a_week(tmp_path):
+    """The threshold falls in proportion to the time since the last sleep: a third of a full plan is due after 4 2/3 days."""
+    root = init_vault(tmp_path)
+    write_log(root, "sleep.tsv", (ago(4).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
+    assert due(root, work={"verify": 13}) is None  # 40 times 3/7 is 17.1
+    write_log(root, "sleep.tsv", (ago(5).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
+    assert due(root, work={"verify": 13}) == "sleep due: 13 items waiting (verify 13)"  # 40 times 2/7 is 11.4
+    write_log(root, "sleep.tsv", (ago(7).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
+    assert due(root, work={"verify": 1}) == "sleep due: 1 items waiting (verify 1)" and due(root, work={"verify": 0}) is None
 
 
 def test_garbled_sleep_rows_do_not_hide_an_earlier_good_one(tmp_path):

@@ -112,8 +112,7 @@ def test_the_setup_keys_still_fail_on_a_wrong_type_next_to_old_sections(tmp_path
 # ---- broken lines in the logs -----------------------------------------------------------------------------------
 
 JUNK = ["garbage", "2026-13-45\twork\tshow\tscheme-choice", "2026-11-08\twork", "2026-11-08", "\t\t\t", "2026-11-08\twork\tfly\tscheme-choice",
-        "2026-11-08\tdaemon\tshow\tscheme-choice", "2026-11-08\twork\tshow\t", "2026-11-08\twork\tshow\tno-such-note", "x" * 5000,
-        "2026-11-08\twork\tshow\tscheme-choice\textra\tfields", "ü\tä\tö\tß"]
+        "2026-11-08\tdaemon\tshow\tscheme-choice", "2026-11-08\twork\tshow\t", "2026-11-08\twork\tshow\tno-such-note", "x" * 5000, "ü\tä\tö\tß"]
 
 
 def battery(v):

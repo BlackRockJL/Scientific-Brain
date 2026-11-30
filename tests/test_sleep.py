@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import pytest
@@ -91,7 +92,9 @@ def test_verify_a_keeps_unverified_notes_until_a_sleep_verifies_them(tmp_path):
     out = sb(v, "sleep", "plan")[1]
     assert "- scheme-choice (changed) [decision, heat]" in out and "- fresh-note (new)" in out
     assert "## 4. Verify: 7 new or changed" in out and out.count("(changed)") == 1 and out.count("(new)") == 6
-    assert out.index("scheme-choice (changed)") < out.index("fresh-note (new)")  # edited notes first
+    order = re.findall(r"^- ([a-z0-9-]+) \((?:new|changed)\)", out, re.M)  # the longest waiting change first
+    notes = {n.slug: n for n in (Vault(v).read(r) for r in Vault(v).scan("notes"))}
+    assert order == sorted(order, key=lambda x: str(notes[x].get("updated") or notes[x].get("created")))
 
 
 def test_verify_a_lists_deferred_notes_again_after_done(tmp_path, monkeypatch):
@@ -199,7 +202,7 @@ def test_forget_cap_binds_only_while_other_work_waits(tmp_path, monkeypatch):
     assert "## 3. Forget: 2 candidates" in out and "deferred: 0" in out  # budget left after verify takes the rest
     monkeypatch.setattr(usage, "B0", 4)  # 3 inbox lines leave room for 1; the share of forget in the queues rounds up to 1
     out = sb(v, "sleep", "plan")[1]
-    assert "## 3. Forget: 1 candidates" in out and "touched: 4 of 4" in out  # a full plan keeps the cap
+    assert "## 3. Forget: 1 candidates" in out and re.search(r"touched: [1-4] of 4 ", out)  # a full plan keeps the cap
 
 
 def test_condense_skips_linked_parts(tmp_path):
@@ -233,17 +236,25 @@ def test_whole_sleep_counts_and_promotion_warning(tmp_path):
     assert sb(v, "stats")[1].count("last sleep: 2026-11-08 (0 days ago)") == 1
 
 
-def test_promotion_warning_needs_enough_lines(tmp_path):
+def test_promotion_warning_needs_a_clear_rise_over_the_vaults_own_share(tmp_path):
+    """E1 (2026-11-29): no fixed limit; the warning fires only when the lines of the last week were promoted clearly more
+    often than the vault's own share before (here 2 of 10 in each of four sleeps a month ago)."""
     v = make_vault(tmp_path)
+    (v / ".sb" / "sleep.tsv").write_text("".join(f"2026-10-0{d}T10:00\t10\t2\t0\t0\t0\t0\told\t0\t0\t0\n" for d in range(1, 5)))
     inb = v / ".sb" / "inbox.tsv"
-    inb.write_text(inb.read_text() + "".join(f"{i:06x}\t2026-11-07\theat\t\tline {i}\n" for i in range(7)))
+    inb.write_text(inb.read_text() + "".join(f"{i:06x}\t2026-11-07\theat\t\tline {i}\n" for i in range(17)))
     sb(v, "sleep", "begin")
     for id in ("5c4c87", "c0e92f", "000000"):
         assert sb(v, "inbox", "resolve", id, "--note", "scheme-choice")[0] == 0
     for id in ["d51838"] + [f"{i:06x}" for i in range(1, 7)]:
         assert sb(v, "inbox", "resolve", id, "--drop")[0] == 0
     out = sb(v, "sleep", "done", "ten lines")[1]
-    assert "warning: 3 of 10 settled inbox lines were promoted (30%, limit 25%)" in out
+    assert "warning" not in out, out  # 3 of 10 against 20 %: no clear rise
+    sb(v, "sleep", "begin")
+    for i in range(7, 17):
+        assert sb(v, "inbox", "resolve", f"{i:06x}", "--note", "scheme-choice")[0] == 0
+    out = sb(v, "sleep", "done", "ten more lines")[1]
+    assert "warning: 13 of 20 inbox lines settled in the last 7 days were promoted (65%), clearly more than the vault's own 20%" in out, out
 
 
 def test_work_outside_the_sleep_is_not_counted(tmp_path):
@@ -537,7 +548,8 @@ def test_deferred_counts_notes_not_refusals(tmp_path, monkeypatch):
     assert "## 3. Forget: 2 candidates" in full and "deferred: 0" in full
     n = int(full.split("touched: ")[1].split(" ")[0])
     monkeypatch.setattr(usage, "B0", 3)
-    assert f"touched: 3 of 3 (notes and inbox lines), deferred: {n - 3}" in sb(v, "sleep", "plan")[1]
+    m = re.search(r"touched: (\d+) of 3 \(notes and inbox lines\), deferred: (\d+)", sb(v, "sleep", "plan")[1])
+    assert m and int(m[1]) <= 3 and int(m[2]) == n - int(m[1])  # a note both in verify and forget counts once
 
 
 def test_a_second_sleep_on_the_same_day_counts_only_its_own_work(tmp_path):

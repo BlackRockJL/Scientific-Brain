@@ -609,30 +609,24 @@ def test_unverifiable_takes_a_text_that_starts_with_a_dash(tmp_path, monkeypatch
 
 # ---- L17: sb new by the main session during a sleep ------------------------------------------------------------------
 
-def test_new_during_a_sleep_is_booked_to_the_sleep_and_stays_out_of_the_daily_count(tmp_path, monkeypatch):
-    """Documents the present behaviour, whether intended or not: the creation of a note by another session while a
-    sleep runs cannot be told from the sleeper's own, so it counts as 'created' by the sleep and not for new_per_day."""
+def test_new_by_another_session_during_a_sleep_is_work_not_the_sleeps(tmp_path, monkeypatch):
+    """A note another session creates while a sleep runs is that session's work: the sleep's summary does not claim it,
+    and it counts for the daily limit like any note of the day (decided 2026-11-29; old case: 56 archives of the main
+    session booked as sleep work)."""
     v = init_vault(tmp_path)
     add_note(v, "existing", project="heat", type="concept", title="Existing", cue="existing cue")
     assert sb(v, "sleep", "begin")[0] == 0
     sb(v, "sleep", "plan")
-    for i in range(4):  # four new notes while the sleep runs: no warning about the daily limit (3) at any of them
+    for i in range(4):
         code, out, err = sb(v, "new", "concept", f"midsleep-{i}", "-p", "heat", "--why", "created meanwhile", "--anyway")
-        assert code == 0 and "were created today already" not in out, err
+        assert code == 0, err
         fill(v / "notes" / "heat" / f"midsleep-{i}.md", title=f"Midsleep {i}", cue=f"midsleep cue {i}", gist=f"Midsleep gist {i}.")
-    rows = [r for r in usage_rows(v) if r[2] == "create"]
-    assert [r[1] for r in rows] == ["sleep"] * 4  # none as work
     code, out, err = sb(v, "sleep", "done", "meanwhile")
-    assert code == 0 and "4 created" in out, err
-    # after the sleep the daily count still starts at zero: the fourth work creation of the day is the one that warns
-    for i in range(3):
-        code, out, _ = sb(v, "new", "concept", f"after-{i}", "-p", "heat", "--why", "after the sleep", "--anyway")
-        assert code == 0 and "created today already" not in out
-    code, out, _ = sb(v, "new", "concept", "after-3", "-p", "heat", "--why", "after the sleep", "--anyway")
-    assert code == 0 and "3 notes were created today already" in out
-    # the notes of the main session were not verified by the sleep: they wait for the next one
-    code, out, _ = sb(v, "stats")
-    assert int(re.search(r"waiting for a sleep: \d+ \(inbox \d+, verify (\d+)", out)[1]) >= 4
+    assert code == 0 and "0 created" in out, out + err
+    rows = [r for r in usage_rows(v) if r[2] == "create"]
+    assert [r[1] for r in rows] == ["work"] * 4, rows
+    code, out, _ = sb(v, "new", "concept", "after-0", "-p", "heat", "--why", "after the sleep", "--anyway")
+    assert code == 0 and "created today already" in out, out
 
 
 @pytest.mark.parametrize("args", [("capture", "a finding", "--sorce", "x.py"), ("capture", "--projekt", "heat", "a finding"),

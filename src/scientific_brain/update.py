@@ -121,6 +121,34 @@ def _plugin(note: list[str]):
         note.append("plugin updated; restart Claude Code to load it")
 
 
+def _version(raw: object) -> tuple[int, ...] | None:
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", raw) if isinstance(raw, str) else None
+    return tuple(map(int, m.groups())) if m else None
+
+
+def mismatch(root: str | None) -> str | None:
+    """One line if the plugin in `root` and this CLI differ in version; None if equal, unreadable or no root. No network."""
+    if not root:
+        return None
+    try:
+        with open(os.path.join(root, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            raw = json.load(f).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    plug, cli = _version(raw), _version(__version__)
+    if plug is None or cli is None or plug == cli:
+        return None
+    if plug < cli:
+        fix = (f"update the plugin with 'claude plugin marketplace update {REPO}' and 'claude plugin update {REPO}@{REPO}', "
+               "then restart Claude Code; the next sleep does it too")
+    else:
+        info = _direct_url() or {}
+        spec = f"git+{info['url']}@refs/tags/v{'.'.join(map(str, plug))}" if info.get("url") and "vcs_info" in info else None
+        fix = (f"update the CLI with 'pipx install --force {spec}' or 'pip install --upgrade --force-reinstall {spec}'" if spec
+               else "update the CLI (see README, 'Set up with your agent')") + "; the next sleep does it too"
+    return f"Scientific Brain: plugin {raw} and CLI {__version__} differ ({'plugin older' if plug < cli else 'CLI older'}); {fix}."
+
+
 def update(v: Vault) -> list[str]:
     """Message lines; empty means nothing to say."""
     if os.environ.get("SB_NO_UPDATE", "").strip().lower() in ("1", "true", "yes") or not v.cfg["update"]["auto"]:

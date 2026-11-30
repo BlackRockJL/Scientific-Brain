@@ -12,6 +12,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 try:
@@ -39,6 +40,11 @@ DEFAULTS = {"projects": [], "folder_map": {}, "source_roots": [], "bibtex": [],
 # What depends on the vault (stability of notes, sleep budget) is learned from its logs, see usage.py.
 LIMITS = {"title_words": 16, "body_words": 600, "links": 8, "min_coverage": 0.5}
 LIFECYCLE = {"inbox_wait_days": 30, "new_per_day": 3, "condense_coverage": 0.6, "max_promotion_rate": 0.25, "dream_pairs": 5}
+# Logs under .sb/ by (column of the date, leading fields that must be filled); a row failing this is junk and no row.
+ROWFORM = {"usage.tsv": (0, 4), "vetoes.tsv": (0, 2), "sleep.tsv": (0, 1), "seeds.tsv": (0, 3), "listed.tsv": (0, 2),
+           "condense.tsv": (0, 2), "unrelated.tsv": (0, 3), "unverifiable.tsv": (0, 2), "renames.tsv": (2, 3), "inbox-done.tsv": (1, 3)}
+OUTCOME = re.compile(r"(wait|dropped|expired|note:.+)\Z")  # third column of inbox-done.tsv: a row cut off inside it is no booking
+_DAYS = {}  # text -> whether it opens with a calendar day (YYYY-MM-DD, then end, T or blank)
 PER_VAULT = ("title_words", "body_words", "links")  # the keys of [limits] that sb.toml sets
 RETIRED = ("activation", "lifecycle")  # sb.toml sections of sb <= 0.2.1; read no more, reported by check
 
@@ -75,6 +81,37 @@ _WRITES = [0]  # counts write_atomic calls; the parsed notes are dropped when it
 _PARSED, _PARSED_MAX, _SETTLE_NS = {}, 20000, 2_000_000_000  # (vault root, rel) -> (file identity, Note)
 
 
+def write_new(path, text: str):
+    """Create path with text, never half and never over an existing file: the text goes to a temporary file in the same
+    folder, which is then linked to the name (os.link fails if the name exists) and removed. A file system without hard
+    links gets the exclusive open of the name instead. FileExistsError if path exists."""
+    _WRITES[0] += 1
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.urandom(4).hex()}.tmp")  # matches TEMP
+    try:
+        with open(tmp, "x", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK, errno.ENOSYS):
+                raise
+            with open(path, "x", encoding="utf-8", newline="") as f:  # no hard links here: exclusive, removed if cut
+                try:
+                    f.write(text)
+                except BaseException:
+                    f.close()
+                    path.unlink(missing_ok=True)
+                    raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
 def write_atomic(path, text: str, mode=None):
     """Replace path by text via a temporary file in the same folder and os.replace, so a failed write leaves the old file
     whole. Line endings are written as given. The file keeps its mode (a new one gets mode, if given); a file without
@@ -100,6 +137,19 @@ def write_atomic(path, text: str, mode=None):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _is_day(t: str) -> bool:
+    ok = _DAYS.get(t)
+    if ok is None:
+        try:
+            date.fromisoformat(t[:10])
+            ok = len(t) == 10 or t[10] in "T "
+        except ValueError:
+            ok = False
+        if len(_DAYS) < 10000:
+            _DAYS[t] = ok
+    return ok
 
 
 def unquote(v: str) -> str:
@@ -319,21 +369,40 @@ class Vault:
         return sorted(f.relative_to(self.root).as_posix() for d in dirs if d.is_dir() for f in d.iterdir() if TEMP.match(f.name))
 
     def append(self, name: str, *fields):
-        """Append one tab-separated line to .sb/<name> (the logs are never rewritten)."""
+        """Append one tab-separated line to .sb/<name> (the logs are never rewritten); a failed write cuts the file back."""
         self.sb_dir.mkdir(exist_ok=True)
         line = ("\t".join(clean(x) for x in fields) + "\n").encode("utf-8")
         with open(self.sb_dir / name, "a+b") as f:
-            if f.seek(0, 2) and (f.seek(-1, 2), f.read(1))[1] != b"\n":  # a row cut off (crash, editor) stays apart
+            size = f.seek(0, 2)
+            if size and (f.seek(-1, 2), f.read(1))[1] != b"\n":  # a row cut off (crash, editor) stays apart
                 line = b"\n" + line
-            f.write(line)
+            try:
+                f.write(line)
+                f.flush()
+            except OSError:  # no space left: no half row stays behind
+                with contextlib.suppress(OSError):
+                    f.truncate(size)
+                raise
 
-    def rows(self, name: str, n: int) -> list:
-        """Lines of .sb/<name> as lists of exactly n fields (missing ones empty); no file means no rows."""
+    def rows(self, name: str, n: int, tail=False) -> list:
+        """Lines of .sb/<name> as lists of exactly n fields (missing ones empty; columns of a later release are cut off,
+        with tail the last field keeps them); no file means no rows. Junk lines (see ROWFORM) are no rows."""
         try:
             lines = (self.sb_dir / name).read_text(encoding="utf-8", errors="replace").split("\n")
         except OSError:
             return []
-        return [(r := ln.split("\t", n - 1)) + [""] * (n - len(r)) for ln in lines if ln.strip()]
+        out, form = [], ROWFORM.get(name)
+        col, need = form or (0, 0)
+        for ln in lines:
+            if not ln.strip():
+                continue
+            f = ln.split("\t")
+            if form:
+                if len(f) < need or "" in f[:need] or not _is_day(f[col]) or (name == "inbox-done.tsv" and not OUTCOME.match(f[2])):
+                    continue
+            r = ln.split("\t", n - 1) if tail else f[:n]
+            out.append(r + [""] * (n - len(r)) if len(r) < n else r)
+        return out
 
     def find(self, slug: str, locs=LOCATIONS):
         """Relative path of the note with this slug (notes first), or None; file names compare in NFC."""

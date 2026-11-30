@@ -185,6 +185,12 @@ def bump(p):
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
 
 
+def reword(p):
+    """A real edit (a sentence more), with a later time."""
+    p.write_text(p.read_text(encoding="utf-8") + "\nOne more sentence.\n", encoding="utf-8")
+    bump(p)
+
+
 def test_edit_is_detected_from_a_changed_file(tmp_path):
     v = make_vault(tmp_path)
     log = v / ".sb" / "usage.tsv"
@@ -202,12 +208,12 @@ def test_edit_is_detected_from_a_changed_file(tmp_path):
     sb(v, "map")
     assert not any(r[3] == "fresh-note" for r in usage_lines(v))
     (v / ".sb" / "sleeping").write_text("2026-11-08\n", encoding="utf-8")
-    bump(p)
+    reword(p)
     sb(v, "map")
     assert ["2026-11-08", "sleep", "edit", "scheme-choice"] in usage_lines(v)
     sb(v, "check", "--rebuild")
     n = len(usage_lines(v))
-    bump(p)
+    reword(p)
     sb(v, "check", "--rebuild")  # a full rebuild still reports what changed in a note the old index knew
     assert len(usage_lines(v)) == n + 1
     sb(v, "check", "--rebuild")
@@ -260,14 +266,16 @@ def test_stats_sleep_due_rules(tmp_path):
     sleep = v / ".sb" / "sleep.tsv"
     sleep.write_text(f"{ago(7)}\t3 notes\tok\n", encoding="utf-8")
     out = sb(v, "stats")[1]
-    assert "sleep due" not in out and f"last sleep: {ago(7)} (7 days ago)" in out
+    assert "sleep due: 1 items waiting (verify 1)" in out and f"last sleep: {ago(7)} (7 days ago)" in out  # a week: any work
     sleep.write_text(f"{ago(8)}\t3 notes\tok\n", encoding="utf-8")
     assert "sleep due: 8 days since the last sleep" in sb(v, "stats")[1]
-    sleep.write_text(f"{ago(1)}\t3 notes\tok\n", encoding="utf-8")
-    with open(v / ".sb" / "inbox.tsv", "w", encoding="utf-8") as f:  # 38 open lines and the unverified note: 39 of 40
-        f.write("".join(f"id{i:04d}\t{ago(1)}\tp\t\tline {i}\n" for i in range(38)))
+    sleep.write_text(f"{ago(0)}T06:00\t3 notes\tok\n", encoding="utf-8")  # six hours before noon: 38.6 of 40 make a sleep due
+    with open(v / ".sb" / "inbox.tsv", "w", encoding="utf-8") as f:  # 37 open lines and the unverified note: 38
+        f.write("".join(f"id{i:04d}\t{ago(1)}\tp\t\tline {i}\n" for i in range(37)))
     out = sb(v, "stats")[1]
-    assert "sleep due" not in out and "waiting for a sleep: 39 (inbox 38, verify 1, forget 0)" in out
+    assert "sleep due" not in out and "waiting for a sleep: 38 (inbox 37, verify 1, forget 0)" in out
+    with open(v / ".sb" / "inbox.tsv", "a", encoding="utf-8") as f:
+        f.write(f"id0037\t{ago(1)}\tp\t\tline 37\n")
     with open(v / ".sb" / "inbox.tsv", "a", encoding="utf-8") as f:
         f.write(f"id9999\t{ago(1)}\tp\t\tline 38\n")
     out = sb(v, "stats")[1]

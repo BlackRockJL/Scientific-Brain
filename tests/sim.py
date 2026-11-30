@@ -5,17 +5,23 @@ follows plugin/agents/sleeper.md step by step; where the agent would judge, it f
 """
 from __future__ import annotations
 
+import io
+import json
+import math
 import os
 import random
 import re
+import sys
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from helpers import add_note, init_vault, sb, write_log
 
 from scientific_brain import inbox, usage
-from scientific_brain.sleep import backlog
+from scientific_brain.sleep import backlog, checked, load as load_notes, parked, snapshot
 from scientific_brain.usage import (PART_COL, PARTS, QUEUE_COL, SLEEP_FIELDS, budget, budgets, demonstrated, digits,
                                     last_sleep_at, total_budget)
 from scientific_brain.vault import Vault
@@ -29,7 +35,7 @@ HIT = re.compile(r"^([a-z0-9][a-z0-9-]*)  \[")
 
 
 def today() -> date:
-    return date.fromisoformat(os.environ["SB_TODAY"])
+    return datetime.fromisoformat(os.environ["SB_TODAY"]).date()
 
 
 def run(v, *args, ok=(0,)):
@@ -117,10 +123,11 @@ def edit_note(v, rel, sentence, day):
     p.write_text(text.rstrip("\n") + "\n\n" + sentence + "\n", encoding="utf-8")
 
 
-def new_note(v, rng, vocab, project, typ="finding", why="a measured result with its condition", dup_of=None, slug=None):
+def new_note(v, rng, vocab, project, typ="finding", why="a measured result with its condition", dup_of=None, slug=None,
+             day=None):
     """`sb new` as the agent calls it (first without --anyway, then with when similar notes block it), then the
-    skeleton is replaced by a filled note. Returns the slug."""
-    day = today().isoformat()
+    skeleton is replaced by a filled note (dated day, default today). Returns the slug."""
+    day = day or today().isoformat()
     slug = slug or f"n{rng.randrange(10 ** 7):07d}"
     while slug in notes_dir(v) or slug in archived(v):
         slug = f"n{rng.randrange(10 ** 7):07d}"
@@ -135,6 +142,17 @@ def new_note(v, rng, vocab, project, typ="finding", why="a measured result with 
         t, c, g = " ".join(vocab.pick(rng, 4)), " ".join(vocab.pick(rng, 3)), " ".join(vocab.pick(rng, 12)) + "."
     write_note(v, slug, project, typ, f"{t} zn{slug}", c, g, day)
     return slug
+
+
+def hook_edit(v, path):
+    """The after-edit hook as Claude Code calls it for a file it edited (tool input on stdin); must exit 0. Returns stderr."""
+    old, sys.stdin = sys.stdin, io.StringIO(json.dumps({"tool_input": {"file_path": str(path)}}))
+    try:
+        code, _, err = sb(v, "hook", "after-edit")
+    finally:
+        sys.stdin = old
+    assert code == 0, f"after-edit hook on {path} -> {code}\n{err}"
+    return err
 
 
 def probe(v, rng, vocab) -> str:
@@ -370,7 +388,12 @@ PHASES = ("inbox", "condense", "forget", "verify")
 class Sleeper:
     """How a sleep goes. cap: items per sleep (a condense pair counts 2), in phase order; skip: phases left out; lazy: share
     of the verify list left open; park: every park-th new note of it is parked as unverifiable; bad: indices of sleeps
-    that do one item only; abandon: indices of sleeps that begin and plan, then stop (no `done`)."""
+    that do one item only; abandon: indices of sleeps that begin and plan, then stop (no `done`).
+    cost: units a verify item costs by note type (missing: 1; only against cap). give_up: (threshold, n): a verify list
+    longer than threshold gets n items, then verify and the dream stay open; verify_take(list_len, units_left) -> n
+    is the free form (list_len counts all lines of section 4). head_blocks: an item dearer than the units left ends
+    the phase (else it is skipped). dream: also phase 5 (a pair costs 1; link with link_share, else `unrelated`), only
+    once no listed verify note is open."""
     name: str
     cap: int | None = None
     skip: tuple = ()
@@ -378,21 +401,57 @@ class Sleeper:
     park: int = 0
     bad: tuple = ()
     abandon: tuple = ()
+    cost: dict | None = None
+    give_up: tuple | None = None
+    verify_take: Callable | None = None
+    head_blocks: bool = False
+    dream: bool = False
+    link_share: float = 0.6
+
+    def take(self, list_len, left) -> int:
+        """How many verify items the sleeper works on."""
+        if self.verify_take:
+            return max(0, int(self.verify_take(list_len, left)))
+        if self.give_up and list_len > self.give_up[0]:
+            return self.give_up[1]
+        return list_len
 
 
 class Life:
     """A small vault lived in over simulated days. `live` runs days; at each session start the hook decides (as the real
     one does) whether a sleep is due, then the sleeper runs it; then the session works. Everything is logged in
-    `recs` (one per sleep) and `days` (queues at the end of each day)."""
+    `recs` (one per sleep) and `days` (queues at the end of each day).
+    sessions: "HH:MM" starts of every day (HH may pass 23: "24:30" is half past midnight of the next date) or a callable
+    date -> list of them (default: hours at :00). sleep_minutes: length of a sleep; a session due before the last sleep
+    ended starts when it ends. overlap: indices of sleeps during which a second session starts (hook, then
+    overlap_work: captures, news, edits, recalls). clock_shift: {day index: hours} moves that day's session starts
+    (negative: the clock jumps back); the day is the only one shifted. use_new: notes of the day through `sb new`
+    (backdated ones are written directly). edit_hook: the after-edit hook runs on every note file Life edits or fills."""
 
-    def __init__(self, root, rng, start, hours=HOURS):
+    def __init__(self, root, rng, start, hours=HOURS, *, sessions=None, sleep_minutes=SLEEP_MIN, overlap=(), overlap_work=None,
+                 clock_shift=None, use_new=False, edit_hook=False):
         self.root, self.rng, self.start, self.hours = Path(root), rng, start, hours
         self.vocab, self.d, self.recs, self.days, self.n, self.pool = Vocab(rng), 0, [], [], 10000, []
         self.fading: set = set()
         self.sessions: list = []  # one per session: time, hours since the last sleep (None: never), waiting work, due
+        self.schedule = sessions if sessions is not None else [f"{h:02d}:00" for h in hours]
+        self.sleep_minutes, self.overlap, self.clock_shift = sleep_minutes, tuple(overlap), dict(clock_shift or {})
+        self.overlap_work = overlap_work or dict(captures=1, news=1, edits=1, recalls=1)
+        self.use_new, self.edit_hook, self.busy = use_new, edit_hook, datetime.min
+        if sessions is not None:
+            self.hours = tuple(t.hour + 24 * (t.date() - start).days for t in self.times(start))
 
     def clock(self, day, hour, minute=0):
         os.environ["SB_TODAY"] = f"{day.isoformat()}T{hour:02d}:{minute:02d}"
+
+    def clock_at(self, t: datetime):
+        os.environ["SB_TODAY"] = t.strftime("%Y-%m-%dT%H:%M")
+
+    def times(self, day) -> list:
+        """Session starts of a day (before any clock_shift), in order."""
+        spec = self.schedule(day) if callable(self.schedule) else self.schedule
+        mins = sorted(int(h) * 60 + int(m) for h, m in (x.split(":") for x in spec))
+        return [datetime.combine(day, time()) + timedelta(minutes=x) for x in mins]
 
     def at(self) -> datetime:
         return datetime.fromisoformat(os.environ["SB_TODAY"])
@@ -403,6 +462,13 @@ class Life:
         day = (day or self.at().date()).isoformat()
         self.n += 1
         slug = f"{typ[:3]}-{self.n:05d}"
+        if self.use_new and day == self.at().date().isoformat():  # `sb new` dates a note today
+            new_note(self.root, self.rng, self.vocab, project or self.rng.choice(PROJECTS), typ, slug=slug)
+            path = self.root / notes_dir(self.root)[slug]
+            self.pool.append((slug, path, title_words(self.root, slug)))
+            if self.edit_hook:
+                hook_edit(self.root, path)
+            return slug
         t, c, g = " ".join(self.vocab.pick(self.rng, 4)), " ".join(self.vocab.pick(self.rng, 3)), " ".join(self.vocab.pick(self.rng, 12)) + "."
         path = write_note(self.root, slug, project or self.rng.choice(PROJECTS), typ, f"{t} zq{self.n}", c, g, day)
         self.pool.append((slug, path, t.split()))
@@ -422,6 +488,8 @@ class Life:
         pool = [x for x in self.pool if x[0] not in self.fading]
         for slug, path, _ in self.rng.sample(pool, min(edits, len(pool))):
             edit_note(self.root, path, f"Remeasured {self.rng.randrange(100)} on {d}.", d)
+            if self.edit_hook:
+                hook_edit(self.root, path)
         for _ in range(recalls if pool else 0):
             slug, _, ws = self.rng.choice(pool)
             hits = [m[1] for ln in run(self.root, "recall", "-n", "5", *ws[:2]).split("\n") if (m := HIT.match(ln))]
@@ -431,21 +499,39 @@ class Life:
     def queues(self) -> dict:
         return backlog(Vault(self.root), self.at().date())
 
+    def oldest_unchecked(self):
+        """Age in days (since `updated`) of the oldest note not checked since it changed and not parked; None if none."""
+        v, day = Vault(self.root), self.at().date()
+        notes, snap = load_notes(v), snapshot(v)
+        rest = parked(v, day, notes, usage.learned(v, day))
+        ages = [(day - date.fromisoformat(str(n.get("updated") or n.get("created"))[:10])).days
+                for s, n in notes.items() if not checked(n, snap) and s not in rest]
+        return max(ages, default=None)
+
     def due(self) -> bool:
         """What the session-start hook says."""
         return "sleep due" in run(self.root, "hook", "session-start")
+
+    def overlap_session(self, rec):
+        """A second session starts in the middle of the running sleep: the hook, then its work."""
+        self.clock_at(self.at() + timedelta(minutes=self.sleep_minutes // 2))
+        out = run(self.root, "hook", "session-start")
+        self.sessions.append(dict(at=self.at(), since=None, due="sleep due" in out, waiting=None, overlap=True))
+        rec["overlap"] = dict(at=self.at(), hook=out, due="sleep due" in out)
+        self.work(**self.overlap_work)
 
     def live(self, days, load, sleeper, holiday=()):
         """days more days. load(d, date) gives the day's work totals (captures, news, edits, recalls); a day in holiday has
         no session at all."""
         for _ in range(days):
             day, d, nth = self.start + timedelta(days=self.d), self.d, 0
+            n0, times = len(self.recs), self.times(day)
             if d not in holiday:
-                tot = load(d, day)
-                for i, h in enumerate(self.hours):
-                    self.clock(day, h)
+                tot, shift = load(d, day), timedelta(hours=self.clock_shift.get(d, 0))
+                for i, t in enumerate(times):
+                    self.clock_at(t + shift if shift else max(t, self.busy))
                     due = self.due()
-                    at = last_sleep_at(Vault(self.root), day)
+                    at = last_sleep_at(Vault(self.root), self.at().date())
                     since = None if at is None else (self.at() - at).total_seconds() / 3600
                     # waiting work is read only where a sleep was allowed but not due (a sleep logs its own queues)
                     free = not due and (since is None or since >= usage.GAP_HOURS)
@@ -453,10 +539,13 @@ class Life:
                     if due:
                         nth += 1
                         self.sleep(sleeper, nth)
-                    n = len(self.hours)
+                    n = len(times)
                     self.work(**{k: x * (i + 1) // n - x * i // n for k, x in tot.items()})
-            self.clock(day, self.hours[-1], 59)
-            self.days.append(dict(d=d, date=day, sleeps=nth, off=d in holiday, **{"q_" + k: x for k, x in self.queues().items()}))
+            end = self.at() if times and d not in holiday else times[-1] if times else datetime.combine(day, time(21))
+            self.clock_at(end.replace(minute=59))
+            new = self.recs[n0:]
+            self.days.append(dict(d=d, date=day, sleeps=nth, off=d in holiday, **{"q_" + k: x for k, x in self.queues().items()},
+                                  oldest=self.oldest_unchecked(), empty=sum(r["idle"] for r in new)))
             self.d += 1
 
     def sleep(self, sl: Sleeper, nth=1) -> dict:
@@ -480,21 +569,32 @@ class Life:
         pairs = [(m[1], m[2]) for ln in sec[2] if (m := re.match(r"^- (\S+) ~ (\S+) \(coverage", ln))]
         cands = [m[1] for ln in sec[3] if (m := re.match(r"^- (\S+) \[", ln))]
         items = [(m[1], m[2]) for ln in sec[4] if (m := re.match(r"^- (\S+) \((new|changed)", ln))]
+        kinds = {m[1]: m[2] for ln in sec[4] if (m := re.match(r"^- (\S+) \((?:new|changed)\) \[(\w+),", ln))}  # slug -> type
         hot = [m[1] for ln in sec[4] if (m := re.match(r"^- (\S+) \(R=", ln))]
+        dream = [(m[1], m[2]) for ln in sec[5] if (m := re.match(r"^- (\S+) ~ (\S+) \(", ln))]
         rec["listed"] = dict(inbox=len(lines), due=sum(bool(m["due"]) for m in lines), ids=[m["id"] for m in lines],
-                             condense=len(pairs), forget=len(cands), verify=len(items), hot=len(hot))
+                             condense=len(pairs), forget=len(cands), verify=len(items), hot=len(hot), dream=len(dream))
+        planned = len(items) + len(hot)
+        rec.update(verify_planned=planned, verify_done=0, verify_open=planned, verify_types={}, units=0, gave_up=False,
+                   dream=dict(listed=len(dream), done=0, linked=0, unrelated=0), idle=False)
         if rec["abandoned"]:
             self.recs.append(rec)
+            self.busy = max(self.busy, self.at())
             return rec
         left = 1 if i in sl.bad else sl.cap  # items the sleeper still takes on; None: any number
-        did = dict.fromkeys(PHASES, 0)
+        did, spent = dict.fromkeys(PHASES, 0), 0
 
         def room(cost=1) -> bool:
             return left is None or left >= cost
 
         def spend(cost=1):
-            nonlocal left
+            nonlocal left, spent
             left = left if left is None else left - cost
+            spent += cost
+
+        def overlapping():
+            if i in self.overlap:
+                self.overlap_session(rec)
         live = notes_dir(v)
         if "inbox" not in sl.skip:
             for m in lines:
@@ -526,43 +626,74 @@ class Life:
                     else:
                         run(v, "archive", s, "--why", "faded")
                 did["forget"] += 1
-        rec["parked"] = 0
+        rec["parked"], marked, ok, gave_up, blocked = 0, [], [], False, False
         if "verify" not in sl.skip:
             todo = items[:len(items) - int(sl.lazy * len(items))]
-            ok = []
+            take = sl.take(planned, math.inf if left is None else left)
+            gave_up, todo = take < len(todo), todo[:take]
             for k, (s, kind) in enumerate(todo, 1):
-                if not room():
-                    break
-                spend()
+                c = sl.cost.get(kinds.get(s), 1) if sl.cost else 1
+                if not room(c):
+                    if sl.head_blocks or not sl.cost:
+                        blocked = True
+                        break
+                    continue
+                spend(c)
                 if sl.park and kind == "new" and k % sl.park == 0:
                     run(v, "sleep", "unverifiable", s, "no source or neighbour states this number")
                     rec["parked"] += 1
                 else:
                     ok.append(s)
             did["verify"] = len(ok)
-            marked = ok + (hot if room() else [])  # the most active notes (verify b) go along when verify has time
+            marked = ok + (hot if room() and not gave_up and not blocked else [])  # the most active notes (verify b) go along when verify has time
+            overlapping()
             for k in range(0, len(marked), 40):
                 run(v, "sleep", "verified", *marked[k:k + 40])
+        else:
+            overlapping()
+        open_n = planned - len(marked) - rec["parked"]
+        dr = rec["dream"]
+        if sl.dream and "dream" not in sl.skip and not open_n:  # the dream starts when no listed note is open
+            live, lim = notes_dir(v), root.cfg["limits"]["links"]
+            for a, b in dream:
+                if a not in live or b not in live:
+                    continue
+                if not room():
+                    break
+                spend()
+                na, nb = (root.read(live[x]) for x in (a, b))
+                if self.rng.random() < sl.link_share and len(na.targets) < lim and len(nb.targets) < lim:
+                    add_link(v, live[a], b, "shares the measured quantity")
+                    add_link(v, live[b], a, "shares the measured quantity")
+                    dr["linked"] += 1
+                else:
+                    run(v, "sleep", "unrelated", a, b, "shares words, not substance")
+                    dr["unrelated"] += 1
+                dr["done"] += 1
+        work = sum(did.values()) + rec["parked"] + len(marked) + dr["done"]
+        rec.update(verify_done=len(marked) + rec["parked"], verify_open=open_n, verify_types=dict(Counter(kinds.get(s, "?") for s in ok)),
+                   units=spent, gave_up=gave_up, idle=work == 0)
         out = run(v, "check")
         assert " 0 errors" in out, out
-        self.clock(day, self.at().hour, SLEEP_MIN)
+        self.clock_at(rec["at"] + timedelta(minutes=self.sleep_minutes))
         run(v, "sleep", "done", f"alltag sleep {i} of {day}")
         row = Vault(self.root).rows("sleep.tsv", SLEEP_FIELDS)[-1]
         rec.update(did=did, row=row, done_at=self.at(), size=int(row[8]), left=int(row[9]), expired=int(row[6]),
                    pleft={k: int(row[PART_COL[k] + 2]) if digits(row[PART_COL[k] + 2]) else None for k in PARTS},
                    after=dict(zip(("inbox", "verify", "forget"), (int(x) if digits(x) else None for x in row[QUEUE_COL:QUEUE_COL + 3]))))
         self.recs.append(rec)
+        self.busy = max(self.busy, self.at())
         return rec
 
 
 def make_life(tmp_path, *, start=date(2026, 11, 2), seed=1, notes=100, unchecked=0, inbox=0, forget=0, fade=(), hours=HOURS,
-              log=None, inbox_age=(1, 6)) -> Life:
+              log=None, inbox_age=(1, 6), **options) -> Life:
     """A vault for `Life`. notes: checked notes (baseline), spread over the last 40 days; forget: that many more are
     already forgetting candidates; fade[j]: notes that become candidates on day j; unchecked: new notes after the
     baseline; inbox: captures aged inbox_age days; log: rows of sleep.tsv (default: one empty sleep the evening before).
-    The clock is set to the first session."""
+    options go to Life (sessions, sleep_minutes, overlap, clock_shift, use_new, edit_hook, ...). The clock is set to the first session."""
     rng = random.Random(seed)
-    life = Life(init_vault(tmp_path), rng, start, hours)
+    life = Life(init_vault(tmp_path), rng, start, hours, **options)
     life.clock(start - timedelta(days=1), 12)
     for _ in range(notes):
         life.note(day=start - timedelta(days=rng.randint(2, 40)))
@@ -579,5 +710,6 @@ def make_life(tmp_path, *, start=date(2026, 11, 2), seed=1, notes=100, unchecked
         life.capture()
     rows = log if log is not None else [((start - timedelta(days=1)).isoformat() + "T21:00", 0, 0, 0, 0, 0, 0, "s", 0, 0, 0)]
     write_log(life.root, "sleep.tsv", *rows)
-    life.clock(start, hours[0])
+    first = life.times(start)
+    life.clock_at(first[0]) if first else life.clock(start, hours[0])
     return life

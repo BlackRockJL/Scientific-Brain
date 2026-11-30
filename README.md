@@ -27,10 +27,10 @@ The agent then works through these steps:
 
 1. **Prerequisites.** Python ≥ 3.10, git and [pipx](https://pipx.pypa.io) (macOS `brew install pipx`, Debian
    or Ubuntu `sudo apt install pipx`, then `pipx ensurepath` and a new shell).
-2. **Install the CLI.** This form follows the releases (see [Update](#update-and-uninstall)); `@v0.3.8`
+2. **Install the CLI.** This form follows the releases (see [Update](#update-and-uninstall)); `@v0.3.9`
    instead keeps this version.
    ```bash
-   pipx install git+https://github.com/BlackRockJL/Scientific-Brain@refs/tags/v0.3.8
+   pipx install git+https://github.com/BlackRockJL/Scientific-Brain@refs/tags/v0.3.9
    sb --version
    ```
 3. **Create the vault.** `sb init ~/research-brain` (any folder works, see [Where the vault lives](#where-the-vault-lives)).
@@ -80,8 +80,9 @@ Once set up, nothing needs to be done by hand. The plugin brings
 - the skills **recall** (look up what is known before technical work), **capture** (store what a task taught),
   **sleep** (maintenance) and **review** (take stock), which Claude Code picks by their descriptions;
 - a **session-start hook** that stays silent unless `sb` or the vault is missing or a sleep is due: never
-  slept yet, more than 7 days since the last sleep, or the waiting work (inbox lines, unverified notes, forget
-  candidates) reaching what one sleep takes (the learned budget) at least 5 hours after the last sleep;
+  slept yet, more than 7 days since the last sleep, or the waiting work (inbox lines and unverified notes; forget
+  candidates go along in the sleeps that come anyway) reaching what one sleep takes (the learned budget) at least 5
+  hours after the last sleep;
 - an **after-edit hook** that checks each note the agent writes in `notes/` or `archive/` (a note file outside `<project>/` too) and reports schema errors back to it;
 - the **sleeper** agent, which runs a due sleep. Other sessions may keep working in the vault meanwhile; their
   use of notes still counts (an edit of a note the running plan names is taken for the sleeper's).

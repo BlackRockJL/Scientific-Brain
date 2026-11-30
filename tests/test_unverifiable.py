@@ -582,6 +582,8 @@ def test_a_second_mark_through_the_cli_after_the_rest(tmp_path, monkeypatch):
     plan_begin(root)
     mark(root, "n1")
     sb(root, "sleep", "done", "first")
+    at(monkeypatch, TODAY + timedelta(45))
+    sb(root, "show", "n1")  # in use, so on day 91 it is no forget candidate, which a plan does not also verify
     at(monkeypatch, TODAY + timedelta(91))
     plan_begin(root)
     assert listed(root) == {"n1"} and mark(root, "n1")[0] == 0
@@ -780,6 +782,8 @@ def test_a_note_whose_rest_is_over_is_planned_again(tmp_path, monkeypatch):
     """Day 90 still rests, day 91 plans it."""
     root = vault_with(tmp_path, "n1", "n2")
     park_rows(root, (TODAY, "n1"))
+    at(monkeypatch, TODAY + timedelta(45))
+    sb(root, "show", "n1"), sb(root, "show", "n2")  # in use, so on day 91 neither is a forget candidate, which a plan does not also verify
     at(monkeypatch, TODAY + timedelta(90))
     assert verify_slugs(verify_section(root)) == ["n2"]
     at(monkeypatch, TODAY + timedelta(91))

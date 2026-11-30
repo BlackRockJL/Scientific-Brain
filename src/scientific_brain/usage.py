@@ -25,18 +25,47 @@ def stamp(day: date) -> str:
     return datetime.combine(day, t).isoformat(timespec="minutes")
 
 
-def sleeping(v: Vault, day: date) -> bool:
-    """A sleep runs: its marker is at most one day old, so a forgotten marker stops tagging work as sleep."""
+def marker(v: Vault):
+    """Begin of the running sleep from its marker: the time of its `begun` line (releases after 0.3.8), else the date of its
+    first line (older releases); None without marker; ValueError if unreadable."""
     try:
-        return (day - date.fromisoformat((v.sb_dir / "sleeping").read_text(encoding="utf-8").split("\n", 1)[0].strip())).days <= 1
-    except (OSError, ValueError):
+        lines = (v.sb_dir / "sleeping").read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return None
+    day = date.fromisoformat(lines[0].strip())
+    for ln in lines[1:]:
+        if ln.startswith("begun\t"):
+            try:
+                at = datetime.fromisoformat(ln[6:].strip())
+            except ValueError:
+                break
+            return at if at.date() == day else day
+    return day
+
+
+def marker_stale(start, day: date) -> bool:
+    """A marker left behind: older than GAP_HOURS, the least distance between two sleeps (E2), which no sleep takes
+    (they take minutes to about an hour); a marker that far ahead of the clock is a wrong clock. A marker with a date
+    only (older releases) keeps the old rule: more than a day old."""
+    if isinstance(start, datetime):
+        return abs(datetime.fromisoformat(stamp(day)) - start) > timedelta(hours=GAP_HOURS)
+    return (day - start).days > 1
+
+
+def sleeping(v: Vault, day: date) -> bool:
+    """A sleep runs: its marker is there and not stale, so a forgotten marker stops tagging work as sleep."""
+    try:
+        start = marker(v)
+    except ValueError:
         return False
+    return start is not None and not marker_stale(start, day)
 
 
-def log(v: Vault, kind: str, slug: str, day: date | None = None, caller: str = "work"):
-    """Append an event; calls made while a sleep runs are logged as caller=sleep, edits the index sync found as sync."""
+def log(v: Vault, kind: str, slug: str, day: date | None = None, caller: str = "work", tag: bool = True):
+    """Append an event; calls made while a sleep runs are logged as caller=sleep (unless not tag: a note created
+    meanwhile is work until the sleep claims it), edits the index sync found as sync."""
     day = day or today()
-    v.append("usage.tsv", day.isoformat(), "sleep" if sleeping(v, day) else caller, kind, slug)
+    v.append("usage.tsv", day.isoformat(), "sleep" if tag and sleeping(v, day) else caller, kind, slug)
 
 
 def log_rename(v: Vault, old: str, new: str, day: date | None = None):
@@ -296,12 +325,15 @@ def fade_day(S: float, last: date, today: date) -> date:
 
 
 def creates_today(v: Vault, today: date) -> int:
-    return sum(d == today.isoformat() and c == "work" and k == "create" for d, c, k, _ in v.rows("usage.tsv", 4))
+    """Notes created today by work, less those a sleep claimed as its own (E3)."""
+    rows = [r for r in v.rows("usage.tsv", 4) if r[0] == today.isoformat()]
+    return max(sum(c == "work" and k == "create" for _, c, k, _ in rows) - sum(c == "sleep" and k == "claim" for _, c, k, _ in rows), 0)
 
 
 def last_sleep_at(v: Vault, day: date | None = None) -> datetime | None:
     """End of the last sleep as local naive time; a row with a date only (before 0.2.1) counts from midnight, one with a
-    zone is converted, one after now (a wrong clock) is skipped."""
+    zone is converted. A row after now is a clock set back: up to GAP_HOURS ahead (summer time, a clock corrected by
+    hours) the sleep has just ended (E7), further ahead it is a wrong date and skipped."""
     now, best = datetime.fromisoformat(stamp(day or today())), None
     for row in v.rows("sleep.tsv", 3):  # the latest, not the last appended: a clock set back logs out of order
         try:
@@ -310,6 +342,8 @@ def last_sleep_at(v: Vault, day: date | None = None) -> datetime | None:
             continue
         if at.tzinfo:
             at = at.astimezone().replace(tzinfo=None)
+        if now < at <= now + timedelta(hours=GAP_HOURS):
+            at = now
         if at <= now and (best is None or at > best):
             best = at
     return best
@@ -372,43 +406,119 @@ def total_budget(v: Vault) -> int:
     return b
 
 
-def budgets(v: Vault) -> tuple:
-    """(learned, C): part -> budget for each part learned from its own columns of sleep.tsv, and C = `budget(v)`, the
-    capacity the parts not learned yet share. A part budget never falls, and rises only on evidence: a sleep that
-    finished its part (at most a tenth left) while work of that part waited without room (columns 24 to 26; in 0.3.7
-    rows the queue after the sleep) sets the budget to what it did plus that work, so the next plan can take it all. A
-    sleep that left its part unfinished keeps the budget (or what it did, if more): offering more would not help it.
-    A part is learned from its first plan that its budget bound, or that held work back or left some; it starts at the
-    budget it had if that bound, else at what the plan gave it. A plan gives a part at most its queue."""
-    rows, out = v.rows("sleep.tsv", SLEEP_FIELDS), {}
-    for i, k in enumerate(PARTS):
-        c, b = PART_COL[k], None
-        for r in rows:
-            if not digits(*r[c:c + 3]) or int(r[c + 1]) == 0:
-                continue
-            logged, size, left = int(r[c]), int(r[c + 1]), min(int(r[c + 2]), int(r[c + 1]))
-            held = r[HELD_COL + i] if r[HELD_COL + i] else r[QUEUE_COL + i]  # 0.3.7 rows (no column): the queue after
-            held = int(held) if digits(held) else 0
-            extra = int(r[10]) if k == "verify" and digits(r[10]) else 0
-            bound = size + extra >= logged
-            if b is None:
-                if not bound and not held and not left:  # a plan its budget did not bind, nothing held or left: says nothing
-                    continue
-                b = logged if bound else size
-            b = max(b, size - left + held) if left * 10 <= size else max(b, size - left)
-            out[k] = b = min(max(b, 1), B_MAX)
+def week_parts(v: Vault) -> list:
+    """Per sleep row in the WEEK up to the latest sleep: part -> (size, done) of each part it logged (columns 13 to 20),
+    'hot': the most active notes the plan added beyond the parts (plan size, column 9, less the parts' sizes), which verify
+    counts, as the sleeper reads them in one list with the changed notes; 'held': waiting work the plan had no room for,
+    'wait': the work it found waiting, 'after': the queues the sleep left (columns 21 to 23), 'at': its time."""
+    rows, out = sleep_rows(v), []
+    for at, r in rows:
+        if rows[-1][0] - at <= timedelta(days=WEEK):
+            p = {k: (int(r[c + 1]), int(r[c + 1]) - min(int(r[c + 2]), int(r[c + 1])))
+                 for k, c in PART_COL.items() if digits(*r[c + 1:c + 3])}
+            h = max(int(r[8]) - sum(x[0] for x in p.values()), 0) if len(p) == len(PARTS) and digits(r[8]) else 0
+            if h:
+                p["verify"] = (p["verify"][0] + h, p["verify"][1] + h)
+            held = sum(int(x) for x in r[HELD_COL:HELD_COL + 3] if digits(x))
+            after = sum(map(int, r[QUEUE_COL:QUEUE_COL + 3])) if digits(*r[QUEUE_COL:QUEUE_COL + 3]) else None
+            out.append(p | {"hot": h, "held": held, "at": at, "after": after,
+                            "wait": sum(x[0] for x in p.values()) - h + held if len(p) == len(PARTS) else None})
+    return out
+
+
+def inflow(week: list) -> float:
+    """Work items that came in per day over the week: what each plan found waiting (its parts and the work it held back)
+    beyond what the sleep before left; 0 while the week has fewer than two such sleeps."""
+    xs = [p for p in week if p["wait"] is not None and p["after"] is not None]
+    days = (xs[-1]["at"] - xs[0]["at"]) / timedelta(days=1) if len(xs) > 1 else 0
+    return sum(max(b["wait"] - a["after"], 0) for a, b in zip(xs, xs[1:])) / days if days > 0 else 0.0
+
+
+def unfinished(size: int, done: int) -> bool:
+    return (size - done) * 10 > size
+
+
+def budgets(v: Vault, week: list | None = None) -> tuple:
+    """(limits, C): part -> the most items a plan offers that part, learned from the part's own columns of sleep.tsv
+    (size, left) in the WEEK up to the latest sleep (`week_parts`), and C = `budget(v)`, the capacity all parts share.
+    A part gets a limit only on evidence that a longer list gets less done: best is the plan that got the most of the
+    part done (the smaller on a tie); two larger plans that got less done are an overload, and the limit lies halfway
+    between best and the smallest of them, so it closes in on what the sleeper manages. A best plan whose part alone was
+    left mostly undone (more left than done) with no smaller plan in the week probes halfway down to what it did; a
+    part nothing was done of teaches nothing, and a sleep that ran out of time for several parts makes no probe. A sleeper whose output
+    grows with the list (one who leaves a share) gets no limit, nor does one weak sleep."""
+    out = {}
+    for k in PARTS:
+        xs = [(*p[k], sum(unfinished(*p[j]) for j in PARTS if j in p) > 1) for p in (week_parts(v) if week is None else week)
+              if p.get(k, (0,))[0] > 0]  # (size, done, several parts left unfinished)
+        if not xs or not (best := min(xs, key=lambda x: (-x[1], x[0])))[1]:
+            continue
+        n, d, shared = best
+        over = sorted(m for m, e, _ in xs if m > n and e < d)
+        if len(over) >= 2:
+            out[k] = min(max((n + over[0]) // 2, n), B_MAX)
+        elif n - d > d and not shared and all(x[0] >= n for x in xs):
+            out[k] = max((n + d) // 2, 1)
     return out, budget(v)
 
 
+def finished(week: list, part: str | None = None, hot: bool = True) -> int:
+    """The largest plan of part (default: of all parts, without the most active notes unless hot) a sleep of the week
+    finished (at most a tenth left); 0 if none."""
+    best = 0
+    for p in week:
+        if part and part in p or not part and all(k in p for k in PARTS):
+            h = 0 if part or hot else p["hot"]
+            n, d = p[part] if part else (sum(p[k][0] for k in PARTS) - h, sum(p[k][1] for k in PARTS) - h)
+            best = max(best, n) if n > 0 and not unfinished(n, d) else best
+    return best
+
+
+def grown(n: int) -> int:
+    """A quarter more than n, at least one more: what a plan that was finished while work waited offers next."""
+    return max(round(n * 1.25), n + 1)
+
+
+def shown(v: Vault, c: int, week: list | None = None) -> int:
+    """What the sleeper has shown it finishes, at most C. Only a plan left unfinished in the week tells that less than C
+    fits; then it is the largest work (without the most active notes, which the sleeper reads last) a sleep of the week
+    finished, or a quarter more than the latest plan if it was finished while work waited without room; C when none
+    finished. The parts share this fairly; what C holds beyond it goes to verify, the part a sleeper reaches last."""
+    week = week_parts(v) if week is None else week
+    full = [p for p in week if all(k in p for k in PARTS)]
+    if not any(unfinished(sum(p[k][0] for k in PARTS), sum(p[k][1] for k in PARTS)) for p in full):
+        return c
+    best = finished(week, hot=False)
+    if full[-1]["held"] and (last := finished(full[-1:], hot=False)):
+        best = max(best, grown(last))
+    return min(best, c) if best else c
+
+
+def managed(week: list, f: int) -> int:
+    """A full plan of work, as `sleep_due` waits for it: the total budget F, or what sleeps of the week showed a sleep
+    gets done if less: the largest work finished by a plan that held work back, else the most work a plan left
+    unfinished got done. A small plan finished says nothing: there was no more to do. F falls when a sleep leaves work
+    and grows when sleeps finish full plans."""
+    work = [(sum(p[k][0] for k in PARTS) - p["hot"], sum(p[k][1] for k in PARTS) - p["hot"], p["held"])
+            for p in week if all(k in p for k in PARTS)]
+    got = max((n for n, d, h in work if h and n > 0 and not unfinished(n, d)), default=0)
+    got = got or max((d for n, d, _ in work if n > 0 and unfinished(n, d)), default=0)
+    return min(f, got) if got > 0 else f
+
+
 def budget(v: Vault) -> int:
-    """Capacity of a plan, as the parts not learned yet share it and stats and rules show it: the total budget F, or
-    the most a sleep managed in the week up to the latest sleep, or the plan of the latest sleep if it left work,
-    whichever is most: one weak sleep does not shrink the next plans. A plan may be larger, as each part with waiting work keeps its own learned room (`plan_parts`). When a
-    sleep is due depends on F alone (`sleep_due`)."""
+    """Capacity of a plan, shared by its parts and shown by stats and rules: the total budget F, or the most a sleep
+    managed in the week up to the latest sleep, or the plan of the latest sleep if it left work, or the latest finished
+    plan with the work it held back (columns 24 to 26), whichever is most: a weak sleep does not shrink the next plans,
+    and a sleeper that finishes takes a backlog at once. What a part cannot take is its own limit (`budgets`); what the
+    parts share fairly is what the sleeper has shown (`shown`). When a sleep is due depends on F (`sleep_due`)."""
     f = total_budget(v)
     sized = [r for _, r in sleep_rows(v) if digits(r[8], r[9])]
-    held = int(sized[-1][8]) if sized and 10 * min(int(sized[-1][9]), int(sized[-1][8])) > int(sized[-1][8]) else 0
-    return min(max(f, demonstrated(v), held), max(B_MAX, f))  # held: a sleep that left work gets its plan again
+    n, left = (int(sized[-1][8]), min(int(sized[-1][9]), int(sized[-1][8]))) if sized else (0, 0)
+    held = n if 10 * left > n else 0  # a sleep that left work gets its plan again
+    done = [r for r in sized if 10 * min(int(r[9]), int(r[8])) <= int(r[8])]  # the latest finished plan takes what it held back
+    more = int(done[-1][8]) + sum(int(x) for x in done[-1][HELD_COL:HELD_COL + 3] if digits(x)) if done else 0
+    return min(max(f, demonstrated(v), held, more), max(B_MAX, f))
 
 
 def sleep_rows(v: Vault) -> list:
@@ -434,30 +544,33 @@ def demonstrated(v: Vault) -> int:
     return max(done for at, done in rows if (last - at).days <= WEEK)
 
 
-def plan_parts(learned: dict, f: int, queue: dict) -> tuple:
-    """(room per part, plan total) for queues of waiting items per part. A learned part gets its budget, at most its
-    queue; a part not learned yet its max-min fair share of F among all parts' demands, at least one item while work
-    waits, so it is learned and can grow. The total is F, or more when the parts' rooms add up to more; room under it
-    goes by spill. No part ever takes another's room, and a learned part without work holds none."""
-    demand = {k: min(learned[k], queue[k]) if k in learned else queue[k] for k in PARTS}
-    share = fair(f, demand)
-    room = {k: demand[k] if k in learned else max(share[k], 1 if queue[k] else 0) for k in PARTS}
-    if sum(room.values()) > B_MAX:
-        room = fair(B_MAX, room)
-    return room, min(max(f, sum(room.values())), max(B_MAX, f))
+def plan_parts(limits: dict, c: int, queue: dict, k: int | None = None) -> tuple:
+    """(room per part, plan total) for queues of waiting items per part: the max-min fair split of what the sleeper has
+    shown (k, default C) among the parts' demands (the queue, at most the part's limit), at least one item for each part
+    with work, so a flood in one part never takes the others' room. What C holds beyond k goes to verify, which a sleeper
+    reaches last, then fairly to the parts before it as long as a sleep that gets k done still reaches verify, so a weak
+    sleep loses none of the others. The total is C, or more only by single items."""
+    k = c if k is None else min(k, c)
+    demand = {p: min(limits.get(p, queue[p]), queue[p]) for p in PARTS}
+    room = {p: max(x, 1 if demand[p] else 0) for p, x in fair(k, demand).items()}
+    room["verify"] = min(demand["verify"], room["verify"] + max(c - sum(room.values()), 0))
+    head = min(c - sum(room.values()), k - room["inbox"] - room["upkeep"] - (1 if demand["verify"] else 0))
+    for p, x in fair(max(head, 0), {p: demand[p] - room[p] for p in ("inbox", "upkeep")}).items():
+        room[p] += x
+    return room, max(c, sum(room.values()))
 
 
 def parts_text(v: Vault) -> str:
-    """'inbox 10, verify 8, upkeep shared' for stats, review and rules."""
-    learned, _ = budgets(v)
-    return ", ".join(f"{k} {learned[k]}" if k in learned else f"{k} shared" for k in PARTS)
+    """'verify at most 20' (the parts with a limit), or 'no part limited', for stats, review and rules."""
+    limits, _ = budgets(v)
+    return ", ".join(f"{k} at most {limits[k]}" for k in PARTS if k in limits) or "no part limited"
 
 
 def queue_growth(v: Vault, day: date) -> list:
     """(part, queue a week ago, queue now, items the last sleep did) for each part whose queue after the sleeps
     (sleep.tsv columns 21 to 23: inbox, verify, forget) grew over the last WEEK days and is now longer than what the
     latest sleep got done for that part (size minus left, columns 13 and 14, 16 and 17, 19 and 20): the part falls
-    behind. A learned budget would not do: a part may get more room by spill, or have none learned yet. The latest row
+    behind. A limit would not do: a part may get more room from the fair split, or have no limit. The latest row
     is compared with the latest one at least WEEK days older."""
     rows = []
     for r in v.rows("sleep.tsv", SLEEP_FIELDS):
@@ -501,18 +614,23 @@ def fair(total: int, queues: dict) -> dict:
 
 
 def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | None = None) -> str | None:
-    """The 'sleep due' line, or None: never slept (with notes), last sleep over WEEK days ago, or a full plan of work
-    waiting at least GAP_HOURS after the last sleep. A full plan here is the total budget F: it falls when a sleep
-    leaves work (sleep more often, so no backlog builds up) and grows when sleeps finish their plans (sleep less
-    often, in larger batches). Plans themselves never shrink while work waits (`budgets`)."""
+    """The 'sleep due' line, or None: never slept (with notes), last sleep over WEEK days ago, or enough work waiting at
+    least GAP_HOURS after the last sleep. Enough is a full plan (`managed`), less in proportion to the time since the
+    last sleep, down to one item after half the time a full plan takes to come in (`inflow`), at most WEEK days: no rest
+    waits longer than an item of a full plan waits on average, and none waits a week for a plan to fill."""
     at, why = last_sleep_at(v, today), []
     last = at.date() if at else None
-    gap = at is None or datetime.fromisoformat(stamp(today)) - at >= timedelta(hours=GAP_HOURS)
+    since = datetime.fromisoformat(stamp(today)) - at if at else None
+    gap = since is None or since >= timedelta(hours=GAP_HOURS)
     n = sum(work.values()) if work else n_inbox
+    week = week_parts(v)
+    full, rate = managed(week, total_budget(v)), inflow(week)
+    span = timedelta(days=min(WEEK, full / rate / 2) if rate else WEEK)
+    full *= max(0.0, 1 - since / span) if since else 1.0
     if last is None and n_notes:
         why.append("never slept")
     elif last and (today - last).days > WEEK:
         why.append(f"{(today - last).days} days since the last sleep")
-    elif n >= total_budget(v) and gap:
+    elif n and n >= full and gap:
         why.append(f"{n} items waiting" + (" (" + ", ".join(f"{k} {x}" for k, x in work.items() if x) + ")" if work else ""))
     return "sleep due: " + "; ".join(why) if why else None

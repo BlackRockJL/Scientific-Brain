@@ -22,6 +22,7 @@ import sim
 from sim import Sleeper
 
 from scientific_brain import usage
+from scientific_brain.usage import PARTS
 
 GAP = timedelta(hours=usage.GAP_HOURS)
 NORMAL = dict(captures=5, news=3, edits=2, recalls=2)  # about 15 items a day
@@ -218,10 +219,14 @@ def verify_is_done(life, run):
 
 
 def budgets_never_fall(life):
-    """No part budget is lower in any plan than in the one before: after a sleep that left work or not."""
-    for a, b in zip(life.recs, life.recs[1:]):
-        for k, x in a["learned"].items():
-            assert b["learned"].get(k, 0) >= x, f"sleep {b['i']}: the {k} budget fell from {x} to {b['learned'].get(k)}\n{table(life)}"
+    """No limit sb learns for a part cuts it below what the sleeper got done of it in the sleep before, while that much
+    waits: a lazy or weak sleep never makes sb offer less than the sleeper just managed."""
+    ds = done(life)
+    for a, b in zip(ds, ds[1:]):
+        for k, lim in b["learned"].items():
+            got = a["psize"][k] - (a["pleft"][k] or 0)
+            want = min(got, b["before"]["forget" if k == "upkeep" else k])
+            assert lim >= want, f"sleep {b['i']}: the {k} limit is {lim}, the sleep before got {got} done, {want} of it wait\n{table(life)}"
 
 
 def offers_what_was_done(life, cap=None):
@@ -400,8 +405,9 @@ def test_skipped_verify_does_not_starve_the_rest(run):
         for k, q in (("inbox", "inbox"), ("upkeep", "forget")):
             if r["before"][q] > 0:
                 assert r["room"][k] >= 1, f"sleep {r['i']}: no room for {k}\n{table(life)}"
-    vb = [r["learned"].get("verify") for r in life.recs if r["learned"].get("verify")]
-    assert vb == sorted(vb), f"the verify budget fell: {vb}\n{table(life)}"
+    for r in life.recs:  # verify keeps a place while its queue grows, though nothing of it gets done
+        if r["before"]["verify"] > 0:
+            assert r["room"]["verify"] >= 1, f"sleep {r['i']}: no room for verify\n{table(life)}"
     assert "verify queue grew" in life.review, life.review
 
 
@@ -415,7 +421,7 @@ def test_lazy_verifier_does_not_cut_budgets(run):
 def test_one_bad_sleep_does_not_shrink_the_next_plan(run):
     life = run("bad_sleep")
     bad, nxt = life.recs[2], life.recs[3]
-    assert bad["size"] - bad["left"] <= 2, table(life)
+    assert sum(bad["psize"].values()) - sum(x or 0 for x in bad["pleft"].values()) <= 2, table(life)  # the most active notes never count as left
     assert nxt["T"] >= bad["T"] and nxt["touched"] >= bad["touched"], \
         f"the plan after the bad sleep is smaller: T {bad['T']} to {nxt['T']}, touched {bad['touched']} to {nxt['touched']}\n{table(life)}"
     budgets_never_fall(life)
@@ -473,14 +479,15 @@ LAGGING = ("normal_cap10", "skip_verify", "lazy_verify", "busy_cap10", "bad_slee
 
 
 def room_does_not_shrink(life):
-    """After a sleep that left work, a learned part whose queue could fill its last room gets at least that room again (a part
-    not learned yet shares the total fairly: its room moves with the other queues)."""
+    """After a sleep that left work, no part with waiting work is limited below what the sleeper got done of it (its room
+    may move with the other queues, as the parts share the capacity fairly)."""
     recs = [r for r in life.recs if not r["abandoned"]]
     for a, b in zip(recs, recs[1:]):
-        if left_work(a) and sum(b["room"].values()) < usage.B_MAX:  # at B_MAX the parts share the cap fairly
-            for k in a["learned"]:
-                if b["before"]["forget" if k == "upkeep" else k] >= a["room"][k]:  # backlog names the upkeep queue forget
-                    assert b["room"][k] >= a["room"][k], f"sleep {b['i']}: {k} room fell from {a['room'][k]} to {b['room'][k]}\n{table(life)}"
+        if left_work(a):
+            for k, lim in b["learned"].items():
+                got = a["psize"][k] - (a["pleft"][k] or 0)
+                if b["before"]["forget" if k == "upkeep" else k] >= got:  # backlog names the upkeep queue forget
+                    assert lim >= got and b["room"][k] >= min(got, lim), f"sleep {b['i']}: {k} limit {lim}, room {b['room'][k]}, the sleep before got {got} done\n{table(life)}"
 
 
 @pytest.mark.parametrize("name", [n for n in SCENARIOS if n not in ("quiet", "holiday")])

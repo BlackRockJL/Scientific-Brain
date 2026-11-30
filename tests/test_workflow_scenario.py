@@ -193,7 +193,8 @@ def test_wave_of_forget_candidates_is_worked_off_by_the_sleeps(tmp_path, monkeyp
     # so after n sleeps no candidate is left but those that arrived meanwhile (notes of the seeded stream fading)
     arrived = sum(max(0, rows[k + 1]["c_cands"] - rows[k]["c_after"]) for k in range(peak, peak + n - 1))
     assert rows[peak + n - 1]["c_after"] <= arrived, (rows[peak + n - 1]["c_after"], arrived, n, first, later)
-    assert rows[-1]["c_after"] <= int(0.2 * rows[-1]["c_budget"]), rows[-1]  # a settled run leaves next to nothing
+    # a settled run leaves next to nothing, or no more than the next plan takes at once (a fresh batch of fading notes)
+    assert rows[-1]["c_after"] <= max(int(0.2 * rows[-1]["c_budget"]), rows[-1]["budget_next"] - rows[-1]["inbox_after"] - rows[-1]["verify_after"]), rows[-1]
 
     # inbox: DUE lines and waiting lines occurred, none expired (checked after every sleep); verify backlog: only changed
     # notes enter it, it does not grow past that, and after the wave it falls back to the level before it

@@ -727,9 +727,10 @@ def tokens(n):
 
 
 def test_promotion_warning_follows_real_captures_and_settlements(tmp_path, at):
-    """More than a quarter of at least ten settled lines promoted is a warning; a quarter, or fewer than ten settled, is not."""
+    """E1 (2026-11-29): the warning compares the lines settled in the last week with the vault's own share before; without
+    such a past, or with fewer than ten lines in the week, it stays quiet; a week clearly above the past share warns."""
     v = init_vault(tmp_path)
-    words = tokens(33)
+    words = tokens(33) + [f"{w}x" for w in tokens(12)]
 
     def sleep_over(day, batch, promote):
         at(day)
@@ -744,14 +745,15 @@ def test_promotion_warning_follows_real_captures_and_settlements(tmp_path, at):
                 ok(v, "inbox", "resolve", id, "--drop")
         return ok(v, "sleep", "done", f"batch of {len(batch)}")
 
-    out = sleep_over("2026-11-02", words[:12], 4)  # 4 of 12 = 33 %
-    assert "warning: 4 of 12 settled inbox lines were promoted (33%, limit 25%)" in out
-    assert "slept 2026-11-02: 12 inbox lines settled (4 promoted), 0 expired" in out
-    out = sleep_over("2026-11-03", words[12:24], 3)  # 3 of 12 = 25 %: not above the limit
+    out = sleep_over("2026-11-02", words[:12], 4)  # 4 of 12: no earlier share to compare with
+    assert "warning" not in out and "slept 2026-11-02: 12 inbox lines settled (4 promoted), 0 expired" in out
+    out = sleep_over("2026-11-03", words[12:24], 3)
     assert "warning" not in out and "12 inbox lines settled (3 promoted)" in out
-    out = sleep_over("2026-11-04", words[24:33], 9)  # all promoted, but only nine settled: too few to mean anything
+    out = sleep_over("2026-11-12", words[24:33], 9)  # all promoted, but only nine settled in the week: too few
     assert "warning" not in out and "9 inbox lines settled (9 promoted)" in out
-    assert "promotion rate: 48% (16 of 33 settled)" in ok(v, "stats")
+    out = sleep_over("2026-11-12", words[33:45], 12)  # 21 of 21 in the week against 7 of 24 before
+    assert "warning: 21 of 21 inbox lines settled in the last 7 days were promoted (100%), clearly more than the vault's own 29%" in out, out
+    assert "promotion rate: 62% (28 of 45 settled)" in ok(v, "stats")
     assert ok(v, "inbox") == "(no open inbox lines)\n"
 
 

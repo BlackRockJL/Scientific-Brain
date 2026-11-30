@@ -64,8 +64,8 @@ not hold instructions about how you should work; those belong in your own memory
 
 ## Sleep
 
-When sb says "sleep due" (a week since the last sleep, or a full plan of work waiting), the main session starts
-the sleep agent. It works in this order:
+When sb says "sleep due" (a week since the last sleep, or enough work waiting), the main session starts the
+sleep agent. It works in this order:
 
 1. `sb sleep begin`. Now edits of notes the plan names are not use. Read notes as files: `sb show` and
    `sb recall` count as use, as a parallel session's do. An unfinished sleep blocks a second one (`--force`
@@ -82,15 +82,15 @@ the sleep agent. It works in this order:
    - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
      archive. Then the most active notes listed. `sb sleep verified <slug> ...` marks a checked note; only
      verified notes leave the list. A note no source or neighbour can check: `sb sleep unverifiable <slug>
-     "reason"`; one you lacked time for stays open. Archive an answered question with its answer as successor.
+     "reason"`; one you lacked time for comes first next time. Archive an answered question with its answer as successor.
    - Dream: link a pair (with a why) if they meet in substance, not only in words; else `sb sleep unrelated`.
 3. `sb sleep done "one-line summary"` expires the due inbox lines the plan showed and you left open, logs the
-   sleep and prints a summary, each expired line apart and the dream count. It warns when more than
-   {max_promotion_rate} of at least ten settled inbox lines were promoted.
+   sleep and prints a summary, each expired line apart and the dream count. It warns when the last week promoted
+   inbox lines clearly more often than the vault did before.
 
-The plan touches about {sleep_budget} notes and inbox lines in three learned parts ({sleep_parts}): inbox,
-verify, forget and duplicates. It reports what did not fit as `deferred`; do not work beyond
-it, but finish it: undone work comes back sooner; plans grow while it waits.
+The plan touches about {sleep_budget} notes and inbox lines, shared fairly by inbox, verify, forget and duplicates
+({sleep_parts}); no list outgrows what sleeps get done. It reports the rest as `deferred`: do not work beyond it,
+but finish it, then dream.
 
 ## Never
 

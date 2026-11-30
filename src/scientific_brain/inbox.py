@@ -24,7 +24,7 @@ def project_for_cwd(v: Vault, cwd=None) -> str:
 def lines(v: Vault) -> list:
     """Captured lines; an id present twice (a merged or synced file) counts once, its first line."""
     seen, out = set(), []
-    for r in v.rows(INBOX, 5):
+    for r in v.rows(INBOX, 5, tail=True):
         if r[0] and r[4].strip() and r[0] not in seen:  # a row cut off before its text is no capture
             seen.add(r[0])
             out.append(r)
@@ -92,11 +92,12 @@ def _resolve(v: Vault, id: str, outcome: str, day: date):
     v.append(DONE, id, day.isoformat(), outcome)
 
 
-def expire_inbox(v: Vault, today: date, shown=None) -> list:
-    """Book open lines older than inbox_wait_days as expired, only those in shown if given; returns their ids.
-    A due line cannot be put on wait again, so every due line left open expires."""
-    wait = v.cfg["lifecycle"]["inbox_wait_days"]
-    ids = [r[0] for r in open_lines(v) if age(r, today) > wait and (shown is None or r[0] in shown)]
+def expire_inbox(v: Vault, today: date, shown=None, asof: date | None = None) -> list:
+    """Book open lines older than inbox_wait_days on day asof (default today) as expired, only those in shown if given;
+    returns their ids. A due line cannot be put on wait again, so every due line left open expires. asof date.min:
+    shown are the lines found due already, each expires if still open."""
+    wait, asof = v.cfg["lifecycle"]["inbox_wait_days"], asof or today
+    ids = [r[0] for r in open_lines(v) if (asof == date.min or age(r, min(asof, today)) > wait) and (shown is None or r[0] in shown)]
     for i in ids:
         v.append(DONE, i, today.isoformat(), "expired")
     return ids

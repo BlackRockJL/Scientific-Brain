@@ -209,3 +209,17 @@ def test_begin_prints_update_notes(tmp_path, monkeypatch):
     (root / "sb.toml").write_text("[update]\nauto = true\n")
     code, out, _ = sb(root, "sleep", "begin")
     assert code == 0 and "sleep started" in out and "sb updated to v0.10.0" in out
+
+
+def test_mismatch_needs_a_root_and_names_the_fix(tmp_path, monkeypatch):
+    """Hook check: silent without root, equal or unreadable metadata; else one line naming the command."""
+    from scientific_brain import __version__, update as u
+    assert u.mismatch(None) is None and u.mismatch(str(tmp_path)) is None
+    (tmp_path / ".claude-plugin").mkdir()
+    meta = tmp_path / ".claude-plugin" / "plugin.json"
+    meta.write_text(f'{{"version": "{__version__}"}}', encoding="utf-8")
+    assert u.mismatch(str(tmp_path)) is None
+    meta.write_text('{"version": "0.0.1"}', encoding="utf-8")
+    assert "claude plugin update" in u.mismatch(str(tmp_path))
+    meta.write_text('{"version": "99.0.0"}', encoding="utf-8")
+    assert "CLI" in u.mismatch(str(tmp_path)) and "99.0.0" in u.mismatch(str(tmp_path))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import math
 import os
 import re
@@ -14,7 +15,7 @@ from collections import Counter
 from . import inbox
 from .vault import LOCATIONS, WIKI, ParseError, SbError, Vault
 
-VERSION = 8
+VERSION = 9
 LOCK_WAIT = 10  # seconds a writer waits for another process to release the index
 # bm25 weights for slug, title, gist, cue, body, links: the cue counts most
 RANK = "bm25(fts, 3.0, 3.0, 2.0, 4.0, 1.0, 0.0)"
@@ -257,7 +258,7 @@ class Index:
                     "DROP TABLE IF EXISTS short", "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)",
                     "CREATE TABLE short(rid INT, tok TEXT, loc TEXT, proj TEXT)",  # words under MIN_TERM in slug and cue
                     "CREATE INDEX short_tok ON short(tok)", "CREATE INDEX short_rid ON short(rid)",
-                    "CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, location TEXT, mt INT, sz INT, ck INT DEFAULT 0)",
+                    "CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, location TEXT, mt INT, sz INT, ck INT DEFAULT 0, h TEXT)",
                     "CREATE VIRTUAL TABLE fts USING fts5(slug, title, gist, cue, body, links, project UNINDEXED, type UNINDEXED,"
                     " location UNINDEXED, rslug UNINDEXED, rtitle UNINDEXED, rgist UNINDEXED, rcue UNINDEXED, tokenize='trigram')",
                         f"PRAGMA user_version={VERSION}"):
@@ -276,14 +277,15 @@ class Index:
             self.db.execute("DELETE FROM files WHERE id=?", row)
 
     def _put(self, rel, stat):
-        """Index one file; False when it does not parse."""
+        """Index one file; its content hash, or False when it does not parse."""
         self._drop(rel)
         try:
             n = self.v.read(rel)
         except ParseError as e:
             print(f"sb: not indexed: {e}", file=sys.stderr)
             return False
-        cur = self.db.execute("INSERT INTO files(path, location, mt, sz) VALUES(?,?,?,?)", (rel, n.location, *stat))
+        h = hashlib.sha1(n.raw.encode("utf-8", "surrogatepass")).hexdigest()
+        cur = self.db.execute("INSERT INTO files(path, location, mt, sz, h) VALUES(?,?,?,?,?)", (rel, n.location, *stat, h))
         t, g, c, proj = n.get("title"), n.gist, n.get("cue"), nfc(n.folder)
         body, links = fts_text(WIKI.sub(" ", skip_body(n.body, self.skip))), fts_text(" ".join(f"[[{x}]]" for x in n.targets))
         cols = "rowid, slug, title, gist, cue, body, links, project, type, location, rslug, rtitle, rgist, rcue"
@@ -291,7 +293,7 @@ class Index:
                         (cur.lastrowid, fts_text(n.slug), fts_text(t), fts_text(g), fts_text(c), body, links, proj, n.get("type"),
                          n.location, n.slug, t, g, c))
         self._put_short(cur.lastrowid, fold(n.slug), fold(c), n.location, proj)
-        return True
+        return h
 
     def _put_short(self, rid, slug, cue, loc, proj):
         toks = {x for x in TOKEN.findall(slug + " " + cue) if len(x) < MIN_TERM}
@@ -367,7 +369,9 @@ class Index:
             for p in gone:
                 self._drop(p)
             for p in todo:
-                if self._put(p, disk[p]) and p.startswith("notes/") and p in known and known[p] != disk[p]:
+                moved = p.startswith("notes/") and p in known and known[p] != disk[p]
+                old = self.db.execute("SELECT h FROM files WHERE path=?", (p,)).fetchone() if moved else None
+                if (h := self._put(p, disk[p])) and moved and (old is None or old[0] != h):  # same words, other time: no edit
                     changed.append(p)
             if stale:
                 self._put_inbox()

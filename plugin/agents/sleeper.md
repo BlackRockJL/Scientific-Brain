@@ -1,7 +1,7 @@
 ---
 name: sleeper
 description: Runs one sleep of the Scientific Brain (sb) - consolidate the inbox, condense near-duplicates, forget faded notes, verify new and important notes, find new connections. Use when sb reports "sleep due".
-tools: Bash, Read, Edit, Write, Grep, Glob
+tools: Bash, Read, Edit, Write, Grep, Glob, Agent
 model: sonnet
 effort: medium
 ---
@@ -24,8 +24,9 @@ You maintain a Scientific Brain vault. The CLI `sb` does all bookkeeping; you co
    actually checked against a source or the neighbours; that a note came from an inbox line, or from this
    sleep, is no check. A note that neither a source nor its neighbours can check goes to
    `sb sleep unverifiable <slug> "reason"` (refused while a source file exists); it returns when changed or after
-   its rest. A note you only lacked time for stays open and returns; the next sleep comes sooner.
-   Verify comes before the dream: do not start the dream while listed notes are open.
+   its rest. The plan holds what a sleep gets done: work every listed note. One you truly lack time for stays
+   open and comes first in a later plan. Verify comes before the dream, and the dream follows the listed notes,
+   not an empty verify queue.
    If a numeric check needs more judgement than you can give, start one stronger subagent for it.
 6. **Dream.** For each listed pair read both notes. Link them when they meet in substance: one names, uses,
    implements, corrects, measures or contradicts what the other states, or both share a mechanism, quantity

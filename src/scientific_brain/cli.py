@@ -16,7 +16,7 @@ from . import __version__, inbox, review, sleep, update, usage
 from .index import Index, fts5_available, match_query
 from .links import WHYS, archive_mark, archive_note, backlinks, rename, restore
 from .schema import TYPES, check, misplaced, project_error, skeleton
-from .vault import DEFAULTS, LIFECYCLE, LIMITS, LOCATIONS, SLUG, SbError, find_vault
+from .vault import DEFAULTS, LIFECYCLE, LIMITS, LOCATIONS, SLUG, SbError, find_vault, write_new
 
 SB_TOML = """# Scientific Brain vault configuration. Paths are relative to this file.
 # projects = ["solver", "_general"]          # allowed projects; empty means any
@@ -168,11 +168,10 @@ def cmd_new(a):
     path = v.root / "notes" / a.project / f"{a.slug}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(path, "x", encoding="utf-8") as f:
-            f.write(skeleton(a.type, a.project, a.why, day.isoformat()))
+        write_new(path, skeleton(a.type, a.project, a.why, day.isoformat()))  # whole or not at all, never over another note
     except FileExistsError:  # created by a parallel session since the check above
         raise SbError(f"slug '{a.slug}' already exists at {path.relative_to(v.root).as_posix()}")
-    usage.log(v, "create", a.slug, day)
+    usage.log(v, "create", a.slug, day, tag=False)  # work until a sleep claims it (sleep.claimed)
     print(f"created {path.relative_to(v.root).as_posix()} - fill every TODO, then run: sb check")
 
 
@@ -291,7 +290,7 @@ def cmd_stats(a):
     last = usage.last_sleep(v)
     print("last sleep: " + (f"{last} ({(day - last).days} days ago)" if last else "never"))
     if sleep.stale(v, day):
-        print(f"warning: the sleep marker from {sleep.started(v)} was left behind (more than a day old); 'sb sleep begin' replaces it")
+        print(f"warning: the sleep marker from {sleep.started(v)} was left behind (no sleep takes that long); 'sb sleep begin' replaces it")
     if sleep.running(v, day):
         print(f"a sleep has been running since {sleep.started(v)}")
     elif (due := sleep.due(v, where["notes"], day, work)):
@@ -313,6 +312,8 @@ def cmd_sleep(a):
         print(f"baseline: all notes count as checked in their current form ({n} were unchecked); verified is unchanged")
         if a.seed is not None:
             print(f"seeded {seeded} notes without use; they fade one by one within {a.seed} days")
+        elif seeded:
+            print(f"{seeded} notes without use would fade at once; they fade one by one, as many a week as a sleep takes")
         return
     v, idx = _vault_index()
     if a.sub == "plan":
@@ -345,6 +346,8 @@ def cmd_hook(a):
     """Claude Code hooks: silent unless no vault is found, a sleep is due or an edited note fails `check`."""
     try:
         if a.event == "session-start":
+            if (m := update.mismatch(os.environ.get("CLAUDE_PLUGIN_ROOT"))):
+                print(m)
             try:
                 v, idx = _vault_index()
             except SbError as e:
