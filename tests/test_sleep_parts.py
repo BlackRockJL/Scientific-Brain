@@ -117,10 +117,10 @@ def root(tmp_path):
 
 OLD_LOGS = [  # rows, the plan total (`plan_size`): learned from the totals by `learn_limit`; it replaces F and C of sb 0.3.6
     # to 0.3.8. Rows without held fields count as full, all on one day unless stamped otherwise
-    ([], 40), ([old(40, 0)], 50), ([old(40, 4)], 50),  # a finished full plan (a tenth left is finished): a quarter more
+    ([], 40), ([old(40, 0)], 50), ([old(40, 4)], 50),  # a finished full plan (a tenth left is finished): rows without held work name none, half a plan is assumed: 50
     ([old(40, 5)], 40), ([old(40, 20)], 40), ([old(40, 40)], 40), ([old(40, 99)], 40),  # one weak day sets nothing
     ([old(39, 0)], 40), ([old(0, 0), old(0, 9)], 40),  # a plan below the total or an empty one says nothing
-    ([old(40, 20), old(20, 0)], 40), ([old(40, 0), old(50, 0), old(62, 0)], 78),  # each probe held: a quarter more again
+    ([old(40, 20), old(20, 0)], 40), ([old(40, 0), old(50, 0), old(62, 0)], 77),  # each probe held: halfway to half a plan again (62 + 15)
     ([old(38, 0, 2)], 40),  # parked notes say nothing about capacity: 38 is below the total
     ([old(40, 20), old(25, 0), old(31, 0)], 40),
     ([old(60, 0)], 75), ([old(40, 20), old(60, 0)], 75),  # 60 finished at more than the total: 60 holds, probe 75
@@ -179,7 +179,7 @@ def test_week_parts_reads_size_done_hot_held_wait_after_and_time_of_a_row(root):
     write_log(root, "sleep.tsv", row(stamp="2026-11-05T12:00", total=(25, 4), park=2, inbox=(40, 5, 1), verify=(40, 5, 0),
                                      upkeep=(40, 5, 5), queues=(3, 4, 5), held=(1, 2, 3)))
     (p,) = usage.week_parts(Vault(root))
-    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "hot_done": 10, "held": 6, "ended": None,
+    assert p == {"inbox": (5, 4), "verify": (15, 15), "upkeep": (5, 0), "hot": 10, "hot_logged": False, "hot_done": 10, "held": 6, "ended": None,
                  "held_parts": {"inbox": 1, "verify": 2, "upkeep": 3}, "at": datetime(2026, 11, 5, 12),
                  "after": 3 + 4, "wait": 5 + 15 - 10 + 2 + 1 + 2}  # inbox and verify only (pairs are no inflow), parked ones too
 
@@ -189,7 +189,7 @@ def test_week_parts_takes_the_rows_within_a_week_of_the_latest_sleep_and_a_row_w
               row(stamp="2026-11-08T12:00"))
     week = usage.week_parts(Vault(root))
     assert [p.get("inbox") for p in week] == [(6, 6), None]  # 11-01 is exactly a week before the latest: in; 10-31 out
-    assert week[1] == {"ended": None, "hot": 0, "hot_done": 0, "held": 0, "held_parts": None, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
+    assert week[1] == {"ended": None, "hot": 0, "hot_logged": False, "hot_done": 0, "held": 0, "held_parts": None, "at": datetime(2026, 11, 8, 12), "after": None, "wait": None}
 
 
 def test_the_parked_column_is_neither_size_nor_done_of_a_part(root):
@@ -632,12 +632,13 @@ def test_the_gap_runs_across_midnight_and_the_other_reasons_ignore_it(root, monk
     assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 40}) is None
     monkeypatch.setenv("SB_TODAY", "2026-11-08T03:00")
     assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 40}) == "sleep due: 40 items waiting (inbox 40)"
-    # never slept (with notes): due at any time of day; a sleep more than a week ago too, with no work waiting at all
+    # never slept (with notes): due at any time of day; a sleep more than a week ago too, once anything waits (Z5), the gap aside
     write_log(root, "sleep.tsv")
     monkeypatch.setenv("SB_TODAY", "2026-11-08T00:01")
     assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 0}) == "sleep due: never slept"
     write_log(root, "sleep.tsv", ["2026-10-31T23:59", 0, 0, 0, 0, 0, 0, "s"])
-    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 0}) == "sleep due: 8 days since the last sleep"
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 0}) is None
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 1}) == "sleep due: 8 days since the last sleep"
 
 
 def test_a_sleep_row_a_little_after_now_has_just_ended_and_one_far_ahead_is_a_wrong_clock(root, monkeypatch):
@@ -1848,12 +1849,13 @@ def test_a_plan_where_everything_fits_holds_nothing_and_a_second_plan_does_not_c
 
 def test_the_threshold_of_a_due_sleep_is_the_plan_size_and_comes_back_with_it(root):
     """F1: one learned size, not a threshold of its own that fell after a weak phase and stayed down. A finished full plan
-    probes a quarter more; a full plan of work then makes a sleep due, less with the time since the last sleep."""
+    probes halfway to the work that waited beyond it (5 items: 42); a full plan of work then makes a sleep due, less with the
+    time since the last sleep."""
     write_log(root, "sleep.tsv", row(stamp=f"{ago(1)}T12:00", total=(40, 0), held=(0, 5, 0)))
     v = Vault(root)
-    assert usage.plan_size(v) == usage.due_size(v) == 50
-    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 43}) == "sleep due: 43 items waiting (inbox 43)"  # 50 * 6/7 = 42.9
-    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 42}) is None
+    assert usage.plan_size(v) == usage.due_size(v) == 42
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 36}) == "sleep due: 36 items waiting (inbox 36)"  # 42 * 6/7 = 36
+    assert usage.sleep_due(v, 3, 0, TODAY, {"inbox": 35}) is None
 
 
 def test_the_best_sleep_of_the_week_is_no_floor_of_the_plan(root):
@@ -1907,7 +1909,7 @@ def test_real_sleeps_that_finish_a_full_plan_with_work_held_lift_the_plan(tmp_pa
     assert sb(root, "sleep", "done", "six of nine")[0] == 0
     assert last_row(root)[23:26] == ["3", "0", "0"]
     v = Vault(root)
-    assert usage.plan_size(v) == 8 and usage.budgets(v) == ({}, 8)  # a finished full plan probes a quarter more (F1)
+    assert usage.plan_size(v) == 7 and usage.budgets(v) == ({}, 7)  # a finished full plan probes halfway to the 9 that waited (F1)
 
 
 # ---- D, what sleeps of the week showed (`demonstrated`, no floor of the plan since F2) ------------------------------

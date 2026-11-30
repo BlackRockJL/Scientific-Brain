@@ -133,7 +133,8 @@ def test_a_backlog_after_a_finished_plan_does_not_make_the_next_plan_larger_at_o
     log = [full(1, (5, 10, 5), (5, 10, 5), held=(40, 120, 0))]  # 20 finished, 160 waited
     out = plan(world(tmp_path, inbox=45, verify=130, forget=0, log=log))
     assert header(out)[1] <= usage.B0, header(out)  # 20 finished below the start value: it confirms nothing
-    assert usage.plan_size(Vault(world(tmp_path, log=[full(1, (13, 14, 13), (13, 14, 13), held=(40, 120, 0))], name="b"))) <= usage.grown(usage.B0)
+    big = Vault(world(tmp_path, log=[full(1, (13, 14, 13), (13, 14, 13), held=(40, 120, 0))], name="b"))
+    assert usage.plan_size(big) <= usage.B0 + usage.B0 // 2  # one probe, halfway to the work that waited, at most the plan again
 
 
 # ---- 5. the most active notes count as done only once verified ----------------------------------------------------------

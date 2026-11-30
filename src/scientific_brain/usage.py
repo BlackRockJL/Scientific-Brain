@@ -444,7 +444,7 @@ def part_row(r: list) -> dict:
     """A sleep row's parts: part -> (size, done) of each part it logged (columns 13 to 20), 'hot': the notes to check
     again the plan added beyond the parts (plan size, column 9, less the parts' sizes), which verify counts, as the sleeper
     reads them in one list with the changed notes, done only once verified (column 28; rows before 0.3.9 count them as done),
-    'hot_done' of them; 'held': waiting work the plan had no room for,
+    'hot_done' of them, 'hot_logged': whether the row names them (`bare` splits only those off); 'held': waiting work the plan had no room for,
     'wait': the inbox lines and notes to check it found waiting (parked ones too), 'after': those the sleep left (columns
     21 and 22), 'ended': the sleeper's word at `sleep done` (column 29): True out of time or context before the plan was
     done, False it stopped with time left or finished, None it did not say (rows before it too). Upkeep
@@ -460,7 +460,7 @@ def part_row(r: list) -> dict:
     after = int(r[QUEUE_COL]) + int(r[QUEUE_COL + 1]) if digits(*r[QUEUE_COL:QUEUE_COL + 3]) else None
     park = int(r[10]) if digits(r[10]) else 0
     ended = {"time": True, "choice": False}.get(r[ENDED_COL] if len(r) > ENDED_COL else "")
-    return p | {"ended": ended, "hot": h, "hot_done": h - hot_left, "held": sum(held[:3]), "held_parts": dict(zip(PARTS, held)) if logged else None, "after": after,
+    return p | {"ended": ended, "hot": h, "hot_logged": digits(r[HOT_COL], r[HOT_COL + 1]), "hot_done": h - hot_left, "held": sum(held[:3]), "held_parts": dict(zip(PARTS, held)) if logged else None, "after": after,
                 "wait": p["inbox"][0] + p["verify"][0] - h + park + held[0] + held[1] if len(p) == len(PARTS) else None}
 
 
@@ -491,12 +491,15 @@ def learn_limit(obs, lim=None, floor: int = 1, whole: bool = False):
     return learn_state(obs, lim, floor, whole)[0]
 
 
-def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, aim=None) -> tuple:
-    """The most items a plan offers, learned from (day, size, done, failed, full) of the plans in time order, starting from
-    lim (None: no limit). A plan finished at the limit while work waited beyond it (full) confirms it; after as many
-    confirmations in a row as `need` the next plan probes higher: halfway to the smallest size known to fail, a quarter more while none is known. A failed probe goes
-    back to the size last confirmed and doubles `need`, so probes above a known failure grow rare instead of failing again
-    and again, yet `need` stays within the plans the log shows in a WEEK (at least one), so a sleeper that got better is
+def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, aim=None, mem=None) -> tuple:
+    """The most items a plan offers, learned from (day, size, done, failed, held) of the plans in time order, starting from
+    lim (None: no limit). A plan finished at the limit while work waited beyond it (held items) confirms it; after as many
+    confirmations in a row as `need` the next plan probes higher: halfway to the smallest size known to fail, else to the
+    work that waits beyond the plan (at most the plan again; a row before 0.3.8 names none, a start value: half a plan, which
+    every later row overrules). A failed probe goes back to the size last confirmed; `need` is
+    then what the probe cost (the confirmed size less what it got done) over what it would have gained (its size above the
+    confirmed one), so a probe whose gain is small against a loss as large as a whole sleep waits until the sleeps without
+    it would have made that good, yet at most the plans the log shows in a WEEK (at least one): a sleeper that got better is
     probed again within about a week. Without a probe, failed plans on two days in a row (no finished plan between) set the
     limit: one weak sleep sets nothing, nor does a weak day (a sleeper's pace varies by the day), nor a sleeper who does
     nothing of a part. Only a finished plan at the limit raises it, by those probes; one finished without work held raises
@@ -504,15 +507,20 @@ def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, a
     the most a failed plan got done, so the plan is what the sleeper finishes and every part is reached (Z3, Z4). A part:
     halfway between the most done and the smallest failed list, so a sleeper whose output varies with the cost of the
     notes is not cut down to its worst sleeps. Relearning is quicker than learning: while the largest size ever confirmed
-    (best) lies above the limit and has not failed itself since, a probe goes halfway to it instead of a quarter more.
+    (best) lies above the limit and has not failed itself since, a probe goes halfway to it instead.
     good: a size known to hold before obs (a start above it is a probe); aim: the start, which a probe below it goes halfway
-    to as to a remembered size (the failures that set the limit below it fade). Returns (limit, confirmed, best): confirmed is the
-    size last confirmed when the limit is a probe above it, else the limit."""
-    high, strikes, need, run, fresh, seen, best = None, [], 1, 0, False, [], good  # good: a size known to hold
+    to as to a remembered size (the failures that set the limit below it fade). mem: what the plans before obs taught about
+    probes (`high`, `need`, `run`, `seen`, `bound`: work waited beyond the last plan), read at the start and written at the
+    end, so a known failure outlives the week for as long as the limit binds. Returns (limit, confirmed, best): confirmed is
+    the size last confirmed when the limit is a probe above it, else the limit."""
+    mem = {} if mem is None else mem
+    high, strikes, need, run, fresh, seen, best = mem.get("high"), [], mem.get("need", 1), mem.get("run", 0), False, list(mem.get("seen", [])), good
+    bound = mem.get("bound", False)  # good: a size known to hold
     for day, n, d, failed, full in obs:
         seen.append(day)
         if n <= 0:
             continue
+        bound = bool(full)
         if not unfinished(n, d) and not failed:  # failed: a plan the sleeper said it ran out of time on fails with a tenth left too
             strikes = []
             fresh = fresh and n < lim
@@ -523,9 +531,9 @@ def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, a
                 best = max(best or 0, n)
                 high = None if high is not None and n >= high else high
                 run += 1
-                if run >= need:  # probe: halfway to the known failure, else back towards the best confirmed, else a quarter more
-                    to = high if high is not None else best if best is not None and best > lim else aim if aim and aim > lim else None
-                    lim, run = grown(lim) if to is None else max(lim + 1, (lim + to) // 2), 0
+                if run >= need:  # probe: halfway to the known failure, else back towards the best confirmed, else towards the work that waits
+                    to = high if high is not None else best if best is not None and best > lim else aim if aim and aim > lim else lim + min(full, lim)
+                    lim, run = max(lim + 1, (lim + to) // 2), 0
             elif lim is not None and n >= lim:  # finished without work held: no probe, yet a failed probe falls back no lower
                 good = max(good or 0, n)
                 best = max(best or 0, n)
@@ -533,7 +541,9 @@ def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, a
             best = None if best is not None and n <= best else best  # the remembered size (or less) failed itself
             if lim is not None and good is not None and n > good:  # a probe failed: back to what was confirmed
                 week = max(sum((day - x).days < WEEK for x in seen), 1)  # the plans of the week up to this one
-                high, lim, need, run, strikes = min(n, high or n), max(good, d), min(need * 2, week), 0, []
+                loss, gain = max(good - d, 0), n - good
+                high, lim, run, strikes = min(n, high or n), max(good, d), 0, []
+                need = min(max(-(-loss // gain), 1), week)  # confirmations until the sleeps a probe would have gained make up its loss
             elif fresh and n <= lim:  # a limit set by failures failed at once: down again, without waiting a day
                 high = min(high or n, n)
                 lim, strikes = max(d if whole else (d + n) // 2, floor), []
@@ -547,51 +557,66 @@ def learn_state(obs, lim=None, floor: int = 1, whole: bool = False, good=None, a
                     strikes, run = [], 0
         else:
             strikes = []  # no overload: a part more done than left, or a plan with one part left by a share
+    mem.update(high=high, need=need, run=run, seen=seen, bound=bound)
     return lim, (good if lim is not None and good is not None and good < lim else lim), best
 
 
 def observations(rows: list) -> tuple:
-    """(total, parts) from (day, `part_row`, size, done) in time order: (day, size, done, failed, full) of the whole plan
-    and of each part, for `learn_limit`; full: work was held back (rows before 0.3.8 log none and count as full). A sleep
-    works the parts in the order of PARTS (inbox, verify, upkeep). A part left unfinished was passed over when a later
-    part with work got something done: the sleeper went past the list, so it fails when it is left mostly undone (more
-    left than done, something done of it). When no later part with work got anything done, time ran out: that teaches the
-    total, not the part; so does the last part with work left unfinished. A part with work that got nothing while the
-    parts before it are finished is no lesson at first: the sleeper stopped there (`stopped_parts`); only the third sleep
-    in a row that leaves that part with nothing says time ran out before it, which teaches the total (Z3: every part is
-    reached at least in every third sleep). The sleeper's own word ('ended' of the row) settles what sb would guess: out of
-    time (True) makes every stopped part a lesson at once, with no third sleep to wait for, and a total left undone at all
-    fails (no tolerance of a tenth: its word says the reason); stopped with time left or
-    finished (False) leaves no part to a guess: a stopped part is no lesson and does not count in the three in a row,
-    the part left unfinished with nothing later done and the last part left unfinished teach neither part nor total, and
-    the total fails only through a part passed over; without the word (None) the rules above hold. A word out of time with
-    less done than the last sleep that said so counts as a choice (`believed`). Only in a row with one part
+    """(total, parts) from (day, `part_row`, size, done) in time order: (day, size, done, failed, held) of the whole plan
+    and of each part, for `learn_limit`; held: the items that waited beyond the plan (rows before 0.3.8 log none: half a
+    plan is assumed). The notes to check again (`bare`) are a part of their own, 'recheck', worked last, and out of the total:
+    their rest teaches only their reach, once the sleeper went into the list, not the total, the threshold or the new notes'
+    limit. Unless the sleeper gave up on the list the rechecks made long (`spared`): then verify, which the sleeper reads
+    with them in one list, learns the list's length. A sleep works the parts in the order of PARTS (inbox, verify, upkeep).
+    A part left unfinished was passed over when a later part with work got something done: the sleeper went past the list,
+    so it fails when it is left mostly undone (more left than done, something done of it). When no later part with work got
+    anything done, time ran out: that teaches the total, not the part; so does the last part with work left unfinished. A
+    part with work that got nothing while the parts before it are finished: the sleeper stopped there (`stopped_parts`);
+    time ran out before it, which teaches the total as any failed plan does (Z3: every part is reached), unless the sleeper
+    got less done than in a sleep before (a choice, no lesson). The sleeper's own word ('ended' of the row) settles what sb
+    would guess: out of time (True) makes every stopped part a lesson, and a total left undone at all fails (no tolerance of
+    a tenth: its word says the reason); stopped with time left or finished (False) leaves no part to a guess: a stopped
+    part is no lesson, the part left unfinished with nothing later done and the last part left unfinished teach neither part
+    nor total, and the total fails only through a part passed over; without the word (None) the rules above hold. A word out
+    of time with less done than the last sleep that said so counts as a choice (`believed`). Only in a row with one part
     the order cannot tell: the part is passed over. The total fails when it is left unfinished and time ran out in inbox or verify or one of them is mostly
     undone, or time ran out before a part (upkeep too): upkeep left over once reached is no overload, since it takes what
     the other work leaves and does not hurry, but a plan whose upkeep is never reached is too long, so forgetting is never
     left out for good. A sleeper who leaves a share of one part (a lazy verifier) is no overload either. A row without all three parts (sb <= 0.3.6, or a part's
     fields broken) gives its total from columns 9 and 10, a failure when left unfinished."""
-    tot, parts, empty, most = [], {k: [] for k in PARTS}, dict.fromkeys(PARTS, 0), 0
+    tot, parts, most, pace = [], {k: [] for k in PARTS + ("recheck",)}, 0, 0
     for day, p, n, d in rows:
-        ended, most = believed(p.get("ended"), d, most)
+        ended, most = believed(p.get("ended"), d, most)  # its pace counts the rechecks too
+        shown, before = d, pace
+        pace = max(pace, d)
+        p, h, hd = bare(p)
+        n, d = n - h, d - hd
         work = [k for k in PARTS if p.get(k, (0, 0))[0] > 0]
         bad = [k for k in work if unfinished(*p[k])]
         worst = [k for k in bad if p[k][0] - p[k][1] > p[k][1] > 0]
-        stopped = stopped_parts(p, empty, ended)
+        stopped = stopped_parts(p, ended if ended is not None or shown >= before else False)  # see `stopped_parts`
         ran_out = set()
+        spared = "verify" in bad and h > 1 and ended is not True and p["verify"][1] > 0  # see `spared`
+        worst = [k for k in worst if not (spared and k == "verify")]
         for k in bad:
             later = work[work.index(k) + 1:]
+            if spared and k == "verify":
+                continue
             if ended is False:  # it stopped with time left: no guess that time ran out
                 break
             if k in stopped:
-                if stopped[k]:  # out of time, or the third sleep in a row that left this part with nothing: time ran out before it
+                if stopped[k]:  # time ran out before it (its word, or no word: a failed plan like any other)
                     ran_out.add(k)
             elif later and not any(p[j][1] > 0 for j in later) or not later and len(work) > 1:
                 ran_out.add(k)
         held = p.get("held_parts")
         for k in work:
             if k not in ran_out:
-                parts[k].append((day, *p[k], k in worst, held is None or held[k] > 0))
+                size, done = (p[k][0] + h, p[k][1] + hd) if spared and k == "verify" else p[k]  # the list the sleeper gave up on
+                parts[k].append((day, size, done, k in worst or spared and k == "verify" and size - done > done > 0,
+                                 max(size // 2, 1) if held is None else held[k]))  # held: work waiting beyond the plan (rows before 0.3.8: half a plan)
+        if h and not spared:  # the notes to check again are a part of their own, worked last: their rest teaches their own reach
+            parts["recheck"].append((day, h, hd, unfinished(h, hd) and (hd > 0 or p["verify"][1] > 0), max(h // 2, 1)))
         whole = all(k in p for k in PARTS)
         if n > 0:
             new = ran_out | set(worst)  # cleanup left over is no overload once the sleeper reached it (F4)
@@ -599,8 +624,28 @@ def observations(rows: list) -> tuple:
                 new.discard("upkeep")
             short = bool(ended) and d < n  # its word that time ran short: the plan was too long, however little is left undone
             tot.append((day, n, d, d > 0 and (unfinished(n, d) or short) and (bool(new) or not whole),
-                        held is None or sum(held.values()) > 0))
+                        max(n // 2, 1) if held is None else sum(held.values())))
     return tot, parts
+
+
+def bare(p: dict) -> tuple:
+    """(p without the notes to check again, how many it listed, how many of them were verified): `part_row` counts them in
+    verify, where the sleeper reads them in one list, but they are worked last, after the cleanup, and are no overload of
+    the new work, the total or the threshold. A row before 0.3.9 does not name them: its plan counts as it did."""
+    h = p.get("hot", 0) if p.get("hot_logged", True) and all(k in p for k in PARTS) else 0
+    if not h:
+        return p, 0, 0
+    hd = p.get("hot_done", h)
+    return p | {"verify": (max(p["verify"][0] - h, 0), max(p["verify"][1] - hd, 0))}, h, hd
+
+
+def spared(p: dict, ended: bool | None) -> bool:
+    """The new notes to check were left unfinished, some of them done, in a plan that also listed rechecks (more than the one
+    every plan may offer), and the sleeper did not say time ran out: the list was too long for it because of the rechecks, which are
+    optional and come last. The verify list (new notes and rechecks, one list to the sleeper) learns its length from it, so the
+    rechecks fill only what the limit leaves; the total, the threshold and the pace a sleep gets done (`managed`) do not."""
+    q, h, _ = bare(p)
+    return h > 1 and ended is not True and q["verify"][1] > 0 and unfinished(*q["verify"])
 
 
 def believed(ended: bool | None, done: int, most: int) -> tuple:
@@ -613,23 +658,21 @@ def believed(ended: bool | None, done: int, most: int) -> tuple:
     return ended, max(most, done) if ended else most
 
 
-def stopped_parts(p: dict, empty: dict, ended: bool | None = None) -> dict:
+def stopped_parts(p: dict, ended: bool | None = None) -> dict:
     """Part -> whether time ran out before it, for the parts of row p (a `part_row`) that had work and got nothing done
     while every part before them in the order PARTS was finished and no part after them got anything: the sleeper stopped
-    there. Without the sleeper's word (ended None) that is the third sleep in a row that left the part with nothing; out of
-    time (True) it is at once; stopped with time left (False) never, and such a sleep does not count in the three.
-    empty counts per part the sleeps in a row that left it with work and nothing done; it is updated."""
+    there. Out of time (True) or without its word (None) time ran out before it: a failed plan like any other, so one weak
+    sleep sets nothing and failed plans on two days in a row set the limit (`learn_state`); stopped with time left (False)
+    it is no lesson. `observations` and `latest_done` give a sleep without its word that got less done than an earlier one
+    as False: a sleeper who did more before had time, and a part it skips by choice is no reason to shrink the plan."""
     out, before_done = {}, True
     for i, k in enumerate(PARTS):
         size, done = p.get(k, (0, 0))
         if size <= 0:
             continue
         later = any(p.get(j, (0, 0))[0] > 0 and p[j][1] > 0 for j in PARTS[i + 1:])  # the sleeper went past it
-        stop = done == 0 and before_done and not later
-        if not (stop and ended is False):  # its own word: it stopped there, which no time ran out before
-            empty[k] = empty[k] + 1 if done == 0 else 0
-        if stop:
-            out[k] = bool(ended) or ended is None and empty[k] >= 3
+        if done == 0 and before_done and not later:
+            out[k] = ended is not False
         before_done = before_done and not unfinished(size, done)
     return out
 
@@ -661,20 +704,25 @@ def budgets(v: Vault, week: list | None = None) -> tuple:
 
 def plan_sizes(v: Vault, day: date | None = None) -> tuple:
     """(plan size, confirmed size). Learned by `learn_state` from the plans' totals of the WEEK up to the latest sleep (not
-    after now), starting at B0 or the largest size ever confirmed that has not failed since, if that is larger: failures
-    fade with the week, successes stay. A start at B0 above a confirmed size is a probe: if it fails, the plan goes back to
-    that size at once, so a sleeper below B0 loses one plan a week to it, not a week of collapsed plans. So a weak phase or a flood leaves no ratchet: a limit that failures set lapses once the week shows
-    none, while what the sleeper has proven it takes is offered again at once. It grows only by plans finished at it and
-    falls only on evidence of overload, so a backlog a sleep cannot work off does not make the plan larger, and a sleeper
-    who gives up on long plans keeps a shorter one while it does (Z4). The best sleep of the week is no floor; a weak
-    sleep alone shrinks nothing (`learn_limit` waits for failures on two days). The threshold of a due sleep is its
-    counterpart that starts at B0 every week (`due_size`). confirmed: the size last confirmed while the plan size is a probe above it."""
+    after now), starting at the largest size ever confirmed that has not failed since, or B0 while none is (B0 above a
+    confirmed size is a probe: if it fails, the plan goes back to that size at once). A failure the log before the week knew
+    and that work still waited beyond the plans at lasts: the week starts at the confirmed size, so a sleeper below B0 does not
+    lose a plan to B0 again every week, and what probes learned (`mem`) carries over. Failures that set the limit fade with
+    the week, successes stay, so a weak phase or a flood leaves no ratchet: a limit failures set lapses once the week shows
+    none, and in a quiet vault, where no plan is bound by its limit, nothing carries over, the start is B0 again. It grows only
+    by plans finished at it and falls only on evidence of overload, so a backlog a sleep cannot work off does not make the plan
+    larger, and a sleeper who gives up on long plans keeps a shorter one while it does (Z4). The best sleep of the week is no
+    floor; a weak sleep alone shrinks nothing (`learn_limit` waits for failures on two days). The threshold of a due sleep is
+    this size (`due_size`). confirmed: the size last confirmed while the plan size is a probe above it."""
     rows = sleep_rows(v, day)
     best = learn_state(plan_obs(v, log=rows)[0], B0, B_MIN, whole=True)[2]
     week = [(at, r) for at, r in rows if rows[-1][0] - at <= timedelta(days=WEEK)] if rows else []
-    start = max(best or 0, B0)  # a confirmed size below B0 holds: B0 above it is a probe that falls back to it at once
+    pre: dict = {}
+    learn_state(plan_obs(v, log=rows[:len(rows) - len(week)])[0], B0, B_MIN, whole=True, mem=pre)  # the log before the week
+    carry = pre if pre.get("bound") else {}
+    start = best if best and carry.get("high") is not None else max(best or 0, B0)  # a known failure above best: no probe at B0
     lim, conf, _ = learn_state(plan_obs(v, log=week)[0], start, B_MIN, whole=True, good=best if best and best < start else None,
-                               aim=start)
+                               aim=start, mem=dict(carry))
     top = max(B_MAX, B0)
     return min(lim, top), min(conf, top)
 
@@ -696,20 +744,14 @@ def finished(week: list, part: str | None = None, hot: bool = True) -> int:
     return best
 
 
-def grown(n: int) -> int:
-    """A quarter more than n, at least one more: the probe after a plan finished at its limit. The quarter is the growth of
-    sb <= 0.3.6 (`step`); a log rarely holds enough probes to learn a rate of its own."""
-    return max(round(n * 1.25), n + 1)
-
-
 def managed(week: list, f: int) -> int:
     """A full plan of work, as `sleep_due` waits for it: f (`due_size`), or what sleeps of the week showed a
     sleep gets done if less: the largest work finished by a plan that held work back, else the most work a plan left
     unfinished got done. A small plan finished says nothing: there was no more to do."""
-    work = [(sum(p[k][0] for k in PARTS) - p["hot"], sum(p[k][1] for k in PARTS) - p.get("hot_done", p["hot"]), p["held"])
+    work = [(sum(p[k][0] for k in PARTS) - p["hot"], sum(p[k][1] for k in PARTS) - p.get("hot_done", p["hot"]), p["held"], spared(p, p.get("ended")))
             for p in week if all(k in p for k in PARTS)]
-    got = max((n for n, d, h in work if h and n > 0 and not unfinished(n, d)), default=0)
-    got = got or max((d for n, d, _ in work if n > 0 and unfinished(n, d)), default=0)
+    got = max((n for n, d, h, _ in work if h and n > 0 and not unfinished(n, d)), default=0)
+    got = got or max((d for n, d, _, sp in work if n > 0 and unfinished(n, d) and not sp), default=0)
     return min(f, got) if got > 0 else f
 
 
@@ -721,13 +763,9 @@ def confirmed_size(v: Vault, day: date | None = None) -> int:
 
 
 def due_size(v: Vault, day: date | None = None) -> int:
-    """The full plan of work that makes a sleep due: learned by `learn_limit` as `plan_size` is, from the sleeps of the
-    WEEK up to the latest sleep, but starting at B0, and at most the plan size. The offer keeps what the sleeper has
-    proven (`plan_sizes`); the threshold follows the week only, so the successes of a flood week raise it in that week and
-    no longer, and the failures of a weak week lower it no longer either: no ratchet either way."""
-    rows = sleep_rows(v, day)
-    week = [(at, r) for at, r in rows if rows[-1][0] - at <= timedelta(days=WEEK)] if rows else []
-    return min(learn_limit(plan_obs(v, log=week)[0], B0, B_MIN, whole=True), plan_size(v, day))
+    """The full plan of work that makes a sleep due: the plan size (`plan_sizes`), one learned size. It starts each week
+    at the size the sleeper confirmed, B0 only before there is one, and what a sleeper has proven stays while the limit binds."""
+    return plan_size(v, day)
 
 
 def sleep_rows(v: Vault, day: date | None = None, ahead: timedelta = timedelta(0)) -> list:
@@ -769,14 +807,16 @@ def plan_parts(limits: dict, c: int, queue: dict, got: dict | None = None) -> tu
 
 def latest_done(week: list) -> dict:
     """Part -> items the latest sleep got done of it (the notes to check again left out of verify), for `plan_parts`; none
-    after a sleep that was the third in a row to leave a part with nothing, or said out of time (`stopped_parts`): what the parts worked first
+    after a sleep that stopped before a part, or said out of time (`stopped_parts`): what the parts worked first
     got done then says the plan was too long, not what they need, and as floors it would starve the parts worked last."""
     if not week:
         return {}
-    empty, lesson, most = dict.fromkeys(PARTS, 0), False, 0
+    lesson, most, pace = False, 0, 0
     for p in week:
-        ended, most = believed(p.get("ended"), sum(p[k][1] for k in PARTS if k in p), most)
-        lesson = all(k in p for k in PARTS) and any(stopped_parts(p, empty, ended).values())
+        done = sum(p[k][1] for k in PARTS if k in p)
+        ended, most = believed(p.get("ended"), done, most)
+        lesson = all(k in p for k in PARTS) and any(stopped_parts(bare(p)[0], ended if ended is not None or done >= pace else False).values())
+        pace = max(pace, done)
     if lesson:
         return {}
     p = week[-1]
@@ -786,7 +826,7 @@ def latest_done(week: list) -> dict:
 def parts_text(v: Vault) -> str:
     """'verify at most 20' (the parts with a limit), or 'no part limited', for stats, review and rules."""
     limits, _ = budgets(v)
-    return ", ".join(f"{k} at most {limits[k]}" for k in PARTS if k in limits) or "no part limited"
+    return ", ".join(f"{k} at most {limits[k]}" for k in PARTS + ("recheck",) if k in limits) or "no part limited"
 
 
 def queue_growth(v: Vault, day: date) -> list:
@@ -837,8 +877,8 @@ def fair(total: int, queues: dict) -> dict:
 
 
 def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | None = None) -> str | None:
-    """The 'sleep due' line, or None: never slept (with notes), last sleep over WEEK days ago, or enough work waiting at
-    least GAP_HOURS after the last sleep and with fewer than DAY_MAX sleeps today. Enough is a full plan (`managed` of
+    """The 'sleep due' line, or None: never slept (with notes), last sleep over WEEK days ago with anything waiting (forget
+    candidates too), or enough work waiting at least GAP_HOURS after the last sleep and with fewer than DAY_MAX sleeps today. Enough is a full plan (`managed` of
     `due_size`), less in proportion to the time since the last sleep, down to one item after half the time a full plan
     takes to come in (`inflow`), at most WEEK days: no rest waits longer than an item of a full plan waits on average, and
     none waits a week for a plan to fill. Forget candidates are no such work (work: queues by part, `sleep.backlog`): they
@@ -856,7 +896,7 @@ def sleep_due(v: Vault, n_notes: int, n_inbox: int, today: date, work: dict | No
     full *= max(0.0, 1 - since / span) if since else 1.0
     if last is None and n_notes:
         why.append("never slept")
-    elif last and (today - last).days > WEEK:
+    elif last and (today - last).days > WEEK and (n or work and work.get("forget")):  # the week's sleep too only when something waits (Z5)
         why.append(f"{(today - last).days} days since the last sleep")
     elif n and n >= full and gap:
         why.append(f"{n} items waiting" + (" (" + ", ".join(f"{k} {x}" for k, x in work.items() if x and k != "forget") + ")"

@@ -63,7 +63,7 @@ not hold instructions about how you should work; those belong in your own memory
 
 ## Sleep
 
-When sb says "sleep due" (a week since the last sleep, or enough work waiting), the main session starts the
+When sb says "sleep due" (work waiting a week since the last sleep, or enough of it), the main session starts the
 sleep agent. It works in this order:
 
 1. `sb sleep begin`. Edits of notes the plan names are not use. Read notes as files: `sb show` and

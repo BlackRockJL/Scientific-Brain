@@ -210,13 +210,20 @@ due and takes only the room the other work leaves).
   no archive, link, `sleep unrelated` or edit settled, an edit of a note on the verify list not counting), and the
   queues after the sleep.
 - **Plan size (0.3.9):** a plan offers what the sleeper has shown it finishes. Its total is learned from the plans'
-  totals of the sleeps of the last week, starting at 40 or the largest size ever confirmed that has not failed since, if
-  larger: failures fade with the week, successes stay, so neither a weak phase nor a flood leaves a ratchet. A plan finished at the total confirms it, and after as many confirmations
-  in a row as needed the next plan probes higher, a quarter more, or halfway to the smallest size known to fail. A
-  failed probe goes back to the size last confirmed and doubles the confirmations the next probe needs, so probes above
-  a known failure grow rare instead of failing again and again. Relearning is
+  totals of the sleeps of the last week, starting at the largest size ever confirmed that has not failed since (40 while none
+  is, or if larger: a start at 40 above a confirmed size is a probe that falls back at once): failures fade with the week,
+  successes stay, so neither a weak phase nor a flood leaves a ratchet. A plan finished at the total confirms it, and after as
+  many confirmations in a row as needed the next plan probes higher: halfway to the smallest size known to fail, else halfway to
+  the work that waited beyond the plan (at most the plan again; a row before 0.3.8 names none, and half a plan is assumed until
+  a later row says otherwise). A failed probe goes back to the size last confirmed; the confirmations the next probe needs are
+  what the failure cost (the confirmed size less what the probe got done) over what it would have gained (its size above the
+  confirmed one), at most the plans of a week: a probe with a small gain and a loss of nearly a whole sleep is rare, a sleeper
+  that got better is probed again within about a week, and a sleeper who gives up on long plans keeps about four fifths of its
+  weekly throughput (Z4). A failure known before the week lasts into it, as does what probes learned, for as long as work
+  waited beyond the plans (the limit binds): the week starts at the confirmed size, not again at 40. In a quiet vault, where no
+  plan is bound by its limit, nothing carries over, and a weak phase leaves no ratchet. Relearning is
   quicker than learning: while the largest size ever confirmed lies above the limit and has not failed since, a probe goes
-  halfway to it instead of a quarter more. Without a probe,
+  halfway to it. Without a probe,
   failed plans on two days in a row set the total to the most either got done: one weak sleep and one weak day set
   nothing, since a sleeper's pace varies by the day. A plan fails when it is left unfinished (more than a tenth left)
   because time ran out (nothing worked after an unfinished part got done) or with one part mostly undone; a sleeper who leaves a share of one list is no overload. The
@@ -226,19 +233,26 @@ due and takes only the room the other work leaves).
   when it is left mostly undone on two days in a row while a part worked after it got something done, halfway between
   the most done and the smallest failed list: that is the sleeper who went past a long list. When nothing worked after
   an unfinished part got done, time ran out, which teaches the total, not a part. A part with work that gets nothing while the parts before it are
-  finished counts as stopped there at first; the third such sleep in a row teaches the total (time ran out before it). The sleeper may say why a sleep ended
+  finished counts as stopped there: time ran out before it, a failed plan like any other (one on one day sets nothing, failed
+  plans on two days in a row set the limit), unless the sleeper got less done than in an earlier sleep, which shows it had time
+  left (a choice: a sleeper that skips a part, say the inbox-only import, does not make the plan shrink step by step). The
+  notes to check again (the second check) are a part of their own, worked last, and out of the total and the threshold: their
+  rest teaches only their own reach, learned like a part's limit, once the sleeper went into the list. If it gave up on the
+  list they made long (some of the new notes done, the word not out of time), verify learns the list's length from the
+  combined list and the rechecks fill what it leaves; the total and the threshold learn nothing from it. The sleeper may say why a sleep ended
   (`sleep done --out-of-time` or `--no-out-of-time`, the last column of `sleep.tsv`, `time` or `choice`; no column when it said nothing, as in older rows); sb takes its word and guesses nothing against it, except as below. Out of time:
   every part stopped at counts as time ran out before it, at once, and a plan left undone at all fails (the tenth of tolerance is for a note skipped for a
-  reason, and the word names it). With time left (a choice): no part comes from a guess to time having run out, a stopped part is no lesson and does not count in the three in a row, and the total fails
+  reason, and the word names it). With time left (a choice): no part comes from a guess to time having run out, a stopped part is no lesson, and the total fails
   only through a part passed over. A word out of time with less done than the last sleep that said so is not believed (the sleeper had time for more) and counts as a choice, so a sleeper who always says out of
-  time cannot make the plan shrink step by step to what it does of one part. Without the word the rules above hold. Why: the third sleep is too slow for forgetting under a constant flood (it is served last). A sleeper
+  time cannot make the plan shrink step by step to what it does of one part. Without the word the rules above hold. A sleeper
   that always says choice teaches sb nothing, so its plan stays as long as it was and verify and forgetting wait while the inbox list alone fills its capacity. The notes to check again count as done only once verified.
-- **When to sleep:** due after seven days, or when waiting work reaches a full plan and five hours have passed, at
-  most three times a calendar day. A full plan is learned as the plan size is, from the sleeps of the week, but starting
-  at 40 every week and at most the plan size, or less what the sleeps of the week showed a sleep gets done (sleep more
-  often, so a slow sleeper still keeps up). The offer keeps what the sleeper has proven; the threshold follows the week:
-  the successes of a flood raise it in that week only, so sb does not sleep too rarely after it, and a weak week lowers it
-  no longer than a week (a threshold that only a full plan lifted stayed down for weeks).
+- **When to sleep:** due after seven days when anything waits (work or forget candidates; a vault with nothing waiting does
+  not sleep), or when waiting work reaches a full plan and five hours have passed, at most three times a calendar day. A
+  full plan is the plan size (`due_size`: one learned size, starting each week at the size the sleeper confirmed, 40 only
+  before there is one), or less what the sleeps of the week showed a sleep gets done (sleep more often, so a slow sleeper
+  still keeps up; a plan the sleeper gave up on because the rechecks made the list long shows nothing of that). In a quiet
+  vault nothing overrules the 40, and a weak week lowers the size no longer than a week (a threshold that only a full plan
+  lifted stayed down for weeks).
   Waiting work is open inbox lines and unchecked notes; forget candidates are shown but make no sleep due, they are
   forgotten in the sleeps that come anyway, so a wave of fading notes brings no extra sleeps. Below a full plan the
   threshold falls with the time since the last sleep, down to one item after half the time a full plan takes to come in; that inflow is the median of what came
@@ -265,7 +279,7 @@ due and takes only the room the other work leaves).
   when a newer note may already hide it.
 - **Waiting lines.** A line on `--wait` leaves the plan until it is due; then it comes back once, for a
   note or a drop. So a wait costs no room in the plans before and never counts as work left undone.
-- **Self-regulating period.** A sleep is due after seven days, or as soon as a full plan of work waits (open
+- **Self-regulating period.** A sleep is due after seven days with anything waiting, or as soon as a full plan of work waits (open
   inbox lines and unchecked notes reach a full plan, less the longer the last sleep is ago) and five hours have passed since the last one, at most three
   a day. The period thus follows the inflow: a quiet week gets one sleep, a busy one several. No sleep is due while one runs; stats, hook and recall then say nothing about it.
 - `sleep done` snapshots only the notes verified in this sleep, each with the hash it had when it was verified (a

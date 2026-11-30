@@ -77,8 +77,18 @@ def failed(rows):
     return [t[3] for t in tot], {k: [x[3] for x in v] for k, v in parts.items()}
 
 
-def test_without_the_word_the_third_sleep_in_a_row_that_stopped_before_a_part_says_time_ran_out():
-    assert failed([row(None, day=d) for d in range(3)])[0] == [False, False, True]
+def test_without_the_word_a_sleep_that_stopped_before_a_part_is_a_failed_plan_like_any_other():
+    """No third sleep as a rule of its own (FB 7): the stop fails the plan on the day it happens, `learn_state` sets a limit
+    only for failed plans on two days in a row (`test_szenario_lernen`)."""
+    assert failed([row(None, day=d) for d in range(3)])[0] == [True, True, True]
+
+
+def test_without_the_word_a_stop_with_less_done_than_an_earlier_sleep_counts_as_a_choice():
+    """A sleeper that did more before had time left: a part it leaves out by choice is no reason to shrink the plan (it would
+    shrink step by step to what the sleeper does of one part, the inbox-only sleeper of the import)."""
+    big = row(None, inbox=(20, 20), verify=(10, 10), upkeep=(0, 0), day=0)  # 30 done
+    assert failed([big, row(None, day=1)])[0] == [False, False]  # 15 done, upkeep left with nothing
+    assert failed([row(None, day=0), row(None, day=1)])[0] == [True, True]  # as much as before: time ran out
 
 
 def test_out_of_time_makes_the_stopped_part_a_lesson_for_the_whole_plan_at_once():
@@ -93,12 +103,11 @@ def test_out_of_time_counts_a_plan_left_a_little_undone_as_failed():
     assert failed([(day, p | {"ended": None}, n, d)])[0] == [False]
 
 
-def test_a_choice_leaves_no_part_to_a_guess_and_does_not_count_in_the_three_in_a_row():
+def test_a_choice_leaves_no_part_to_a_guess_and_teaches_nothing_itself():
     tot, parts = failed([row(False)])
     assert tot == [False] and parts["upkeep"] == [False]  # a stopped part is no lesson
     assert failed([row(False, day=d) for d in range(5)])[0] == [False] * 5  # however often it stops
-    assert failed([row(None, day=0), row(None, day=1), row(False, day=2), row(None, day=3)])[0] == [False, False, False, True]  # a choice
-    assert failed([row(None, day=0), row(None, day=1), row(None, day=2)])[0][-1] is True  # neither counts as an empty sleep nor breaks the row
+    assert failed([row(None, day=0), row(None, day=1), row(False, day=2), row(None, day=3)])[0] == [True, True, False, True]  # a choice
     # the part left unfinished with nothing done after it, and the last part left unfinished, teach nothing either
     tot, parts = failed([row(False, inbox=(10, 6), verify=(5, 0), upkeep=(0, 0))])
     assert tot == [False] and parts["inbox"] == [False] and failed([row(None, inbox=(10, 6), verify=(5, 0), upkeep=(0, 0))])[0] == [True]

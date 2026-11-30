@@ -678,12 +678,13 @@ def plan(v: Vault, idx, day: date) -> str:
     again = ([x for x in pool if (c := checked_on(notes[x[0]])) and (day - c).days > x[4]]
              + [x for x in pool if not notes[x[0]].get("verified")])
     # they only join a plan that holds all waiting inbox and verify work (deferred forgetting does not hurry and blocks
-    # nothing), and once a verify list was left unfinished in the week, only up to the longest one a sleep finished
+    # nothing), up to the reach learned from their own rest (`usage.observations`), and as the sleeper reads them in one
+    # list with the new notes: once such a list was left unfinished in the week, only up to the longest one a sleep finished
     short = any(usage.unfinished(*p["verify"]) for p in week if "verify" in p)
     reach = 0 if rest_q["inbox"] or rest_q["verify"] else min(limits.get("verify", budget), short and usage.finished(week, "verify") or budget)
     verify_b = []
     for x in again:
-        if len(verify_a) + len(verify_b) >= reach:
+        if len(verify_b) >= limits.get("recheck", budget) or len(verify_a) + len(verify_b) >= reach:
             break
         if x[0] in touched or len(touched) < budget:
             verify_b.append(x)

@@ -223,9 +223,10 @@ def test_a_flood_of_captures_leaves_every_part_a_place_in_the_plan(run, part):
             assert x["listed"][PART_KEYS[part]] >= 1, f"sleep {x['i']}: {x['before'][part]} {part} items wait, the plan lists none\n{table(r)}"
 
 
-SILENT_FORGET = pytest.mark.xfail(strict=True, reason="a sleeper that stops before forgetting and says nothing: sb cannot tell time "
-                                  "from choice, waits for the third empty sleep and so serves forgetting too rarely (known limit; "
-                                  "with `--out-of-time` it works: flood_cap_honest)")
+SILENT_FORGET = pytest.mark.xfail(strict=True, reason="a sleeper that stops before forgetting and says nothing: the plan learns its pace "
+                                  "from the second failing day, but every probe above it puts forgetting last again and the sleeper "
+                                  "gets none of it done (FB 2, the order of forget in the plan; with `--out-of-time` it works: "
+                                  "flood_cap_honest)")
 
 
 @pytest.mark.parametrize("name, part", [("flood_cap", "inbox"), ("flood_cap", "verify"), pytest.param("flood_cap", "forget", marks=SILENT_FORGET),
@@ -235,8 +236,8 @@ def test_a_flood_of_captures_does_not_starve_a_part_of_a_real_sleeper(run, name,
     sb has seen its pace: the inbox does not eat the whole capacity. Forgetting (Z3 as for the dream): every plan with
     candidates lists one, and the sleeper gets one done at least in every third sleep with candidates; it comes last (new
     knowledge before cleanup, sleeper.md), so time may run out before it in a single sleep. Without a word at `sleep done`
-    sb cannot tell a sleeper that ran out of time before forgetting from one that stopped, so forgetting waits for the
-    third sleep that leaves it with nothing: too slowly under a constant flood (flood_cap, a known limit); a sleeper that
+    sb cannot tell a sleeper that ran out of time before forgetting from one that stopped by choice: forgetting stays
+    last under a constant flood and gets no item done in three sleeps (flood_cap, a known limit, FB 2); a sleeper that
     says it ran out of time (flood_cap_honest) has forgetting served at once."""
     r = run(name)
     ds = done(r)[FIRST:]

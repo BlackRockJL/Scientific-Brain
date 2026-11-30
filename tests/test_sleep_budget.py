@@ -49,13 +49,13 @@ def test_old_sleep_rows_with_six_and_eight_fields_leave_the_budget_alone(tmp_pat
     assert budget(root, entry(40, 0), six, entry()) == 50  # old rows between do nothing
 
 
-def test_a_finished_full_plan_grows_the_budget_by_a_quarter_up_to_two_hundred(tmp_path):
+def test_a_finished_full_plan_grows_the_budget_by_about_a_quarter_up_to_two_hundred(tmp_path):
     root = init_vault(tmp_path)
     rows, got = [], [budget(root)]
-    for _ in range(10):  # each plan offered is finished: the next probes a quarter more (old rows count as full)
+    for _ in range(10):  # each plan offered is finished: the next probes halfway to half a plan more (old rows name no held work)
         rows.append(entry(got[-1], 0))
         got.append(budget(root, *rows))
-    assert got == [40, 50, 62, 78, 98, 122, 152, 190, 200, 200, 200]  # round(b * 1.25), capped at B_MAX
+    assert got == [40, 50, 62, 77, 96, 120, 150, 187, 200, 200, 200]  # b + (b // 2) // 2, capped at B_MAX
     assert budget(root, entry(999, 0)) == 200  # 999 done: the probe beyond it is cut
 
 
@@ -79,7 +79,7 @@ def test_a_small_plan_that_was_done_changes_nothing_and_size_zero_rows_do_not_co
 
 def test_a_plan_larger_than_the_budget_that_was_done_counts_as_full(tmp_path):
     root = init_vault(tmp_path)
-    assert budget(root, entry(60, 0)) == 75  # 60 done holds, and the next plan probes a quarter more
+    assert budget(root, entry(60, 0)) == 75  # 60 done holds, and the next plan probes halfway to half a plan more
     assert budget(root, entry(40, 20), entry(25, 0)) == 40  # one weak sleep and a smaller plan done: nothing to learn
 
 
@@ -122,7 +122,7 @@ def test_the_plan_header_and_stats_show_the_learned_budget(tmp_path):
     assert "a sleep takes 40 items" in stats and "a sleep is due at 40" in stats  # the threshold is the plan size (F1)
     write_log(root, "sleep.tsv", entry(40, 8), entry(40, 4, stamp="2026-11-02T12:00"))  # a finished plan after it
     stats = sb(root, "stats")[1]
-    assert "a sleep takes 50 items" in stats and "a sleep is due at 50" in stats  # finished at 40, it probes a quarter more
+    assert "a sleep takes 50 items" in stats and "a sleep is due at 50" in stats  # finished at 40, it probes halfway to half a plan more
 
 
 # ---- leftover and finish ----------------------------------------------------------------------------------------
@@ -284,9 +284,9 @@ def test_a_plan_worked_off_completely_with_work_held_back_enlarges_the_next_budg
     code, out, _ = sb(root, "sleep", "done", "all of what was planned")
     assert code == 0 and "left undone" not in out and sleep_rows(root)[-1][8:] == ["3", "0"]
     assert held_cols(root) == ["2", "0", "0"]  # two lines waited without room
-    assert usage.plan_size(Vault(root)) == 4  # a finished full plan probes a quarter more, at least one (F1: one size)
+    assert usage.plan_size(Vault(root)) == 4  # a finished full plan probes halfway to the work that waited, at least one (F1: one size)
     assert usage.budgets(Vault(root))[0] == {}  # a finished part gets no limit: it takes what waits, within the capacity
-    assert "a sleep takes 4 items" in sb(root, "stats")[1]  # the plan grows a quarter (at least one), not to all that waited
+    assert "a sleep takes 4 items" in sb(root, "stats")[1]  # the plan grows halfway (at least one), not to all that waited
 
 
 def test_a_plan_left_half_done_once_keeps_the_plan(tmp_path, monkeypatch):
@@ -322,9 +322,11 @@ def test_a_sleep_is_due_after_more_than_seven_days(tmp_path):
     write_log(root, "sleep.tsv", (ago(7).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
     assert due(root) is None
     write_log(root, "sleep.tsv", (ago(8).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
-    assert due(root) == "sleep due: 8 days since the last sleep"
+    assert due(root) is None  # Z5: the week's sleep only when something waits ...
+    assert due(root, inbox=1) == "sleep due: 8 days since the last sleep"
+    assert due(root, work={"forget": 1}) == "sleep due: 8 days since the last sleep"  # ... forget candidates alone too
     write_log(root, "sleep.tsv", (ago(8).isoformat(), "old row with a date only"))  # before 0.2.1
-    assert due(root) == "sleep due: 8 days since the last sleep"
+    assert due(root, inbox=1) == "sleep due: 8 days since the last sleep"
     assert due(root, work={"inbox": 100}) == "sleep due: 8 days since the last sleep"  # one reason is enough
 
 
@@ -365,7 +367,7 @@ def test_a_rest_under_the_budget_waits_days_not_a_week(tmp_path):
 def test_garbled_sleep_rows_do_not_hide_an_earlier_good_one(tmp_path):
     root = init_vault(tmp_path)
     write_log(root, "sleep.tsv", (ago(20).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"), "garbage\tx", "", "\t\t")
-    assert usage.last_sleep(Vault(root)) == ago(20) and due(root) == "sleep due: 20 days since the last sleep"
+    assert usage.last_sleep(Vault(root)) == ago(20) and due(root, inbox=1) == "sleep due: 20 days since the last sleep"
     write_log(root, "sleep.tsv", "garbage", "also bad")
     assert usage.last_sleep(Vault(root)) is None and due(root) == "sleep due: never slept"
 
@@ -375,7 +377,7 @@ def test_the_constants_for_the_week_and_the_gap_are_live(tmp_path, monkeypatch):
     write_log(root, "sleep.tsv", (ago(3).isoformat() + "T12:00", 0, 0, 0, 0, 0, 0, "s"))
     assert due(root) is None
     monkeypatch.setattr(usage, "WEEK", 2)
-    assert due(root) == "sleep due: 3 days since the last sleep"
+    assert due(root, inbox=1) == "sleep due: 3 days since the last sleep"
     monkeypatch.setattr(usage, "WEEK", 7)
     monkeypatch.setattr(usage, "GAP_HOURS", 80)
     assert due(root, work={"inbox": 40}) is None  # 72 hours are not 80
