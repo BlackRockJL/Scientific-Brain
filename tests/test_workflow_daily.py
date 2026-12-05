@@ -321,8 +321,7 @@ def test_hook_matchers_cover_the_writing_tools_and_the_session_starts():
         assert re.fullmatch(after["matcher"], tool)
     for tool in ("Read", "Bash", "NotebookEdit", "Grep"):
         assert not re.fullmatch(after["matcher"], tool)
-    assert all(re.fullmatch(start["matcher"], s) for s in ("startup", "resume"))
-    assert not any(re.fullmatch(start["matcher"], s) for s in ("clear", "compact"))
+    assert "matcher" not in start  # no matcher: it runs at startup, resume, clear and compact, as present lines need
     assert after["hooks"][0]["command"].endswith(" after-edit") and start["hooks"][0]["command"].endswith(" session-start")
 
 

@@ -135,7 +135,7 @@ def test_check_changed_looks_only_at_unchecked_notes(tmp_path):
 
 def test_rules_prints_the_contract():
     code, out, _ = sb("unused", "rules")
-    assert code == 0 and "Scientific Brain" in out and len(out.split()) <= 1200
+    assert code == 0 and "Scientific Brain" in out and len(out.split()) <= 1450
 
 
 def test_rules_fill_in_the_constants_and_the_vaults_limits(tmp_path):
@@ -146,14 +146,14 @@ def test_rules_fill_in_the_constants_and_the_vaults_limits(tmp_path):
     assert "at most 16 words" in sb("unused", "rules")[1]
 
 
-def test_rules_have_no_open_placeholder_and_stay_within_1200_words(tmp_path):
+def test_rules_have_no_open_placeholder_and_stay_within_1450_words(tmp_path):
     import re
     from importlib.resources import files
     raw = files("scientific_brain").joinpath("RULES.md").read_text(encoding="utf-8")
     assert re.search(r"\{\w+\}", raw)  # the template has placeholders ...
     for where in (sb("unused", "rules"), sb(make_vault(tmp_path), "rules")):
         code, out, _ = where
-        assert code == 0 and not re.search(r"\{\w*\}", out) and len(out.split()) <= 1200
+        assert code == 0 and not re.search(r"\{\w*\}", out) and len(out.split()) <= 1450
         assert "a week since the last sleep" in out and "about 40 notes and inbox lines" in out
 
 

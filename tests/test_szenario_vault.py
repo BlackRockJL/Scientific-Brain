@@ -506,7 +506,7 @@ def test_the_hook_events_of_the_plugin_and_the_cli_are_the_same():
     wired = {re.search(r"sb-hook\.sh (\S+)", h["command"])[1] for group in hooks.values() for g in group for h in g["hooks"]}
     r = subprocess.run([sys.executable, "-m", "scientific_brain.cli", "hook", "no-such-event"], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(SRC)}, timeout=30)
-    known = set(re.findall(r"[a-z]+(?:-[a-z]+)+", r.stderr.split("choose from", 1)[1])) if "choose from" in r.stderr else set()
+    known = set(re.findall(r"[a-z]+(?:-[a-z]+)*", r.stderr.split("choose from", 1)[1])) if "choose from" in r.stderr else set()
     assert wired == known, (wired, known, r.stderr)
     script = (PLUGIN / "scripts" / "sb-hook.sh").read_text(encoding="utf-8")
     assert 'sb hook "$1"' in script

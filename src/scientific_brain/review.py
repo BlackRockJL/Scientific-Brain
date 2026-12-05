@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import median
 
 from . import inbox, sleep, usage
+from .now import present_ids  # `now` is a local name in collect
 from .vault import SbError, Vault
 
 TYPES = ("finding", "decision", "derivation", "source", "question", "concept")
@@ -122,7 +123,8 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
     faded = sum(n.get("archived_why") == "faded" and str(n.get("archived")) >= from_day and mine(s) for s, n in arch.items())
 
     op = [r for r in inbox.open_lines(v) if not project or r[2] == project]
-    due = sum(inbox.age(r, day) > lc["inbox_wait_days"] for r in op)
+    pres = present_ids(v)  # a present line is no work, as in stats
+    due = sum(inbox.age(r, day) > lc["inbox_wait_days"] and r[0] not in pres for r in op)
     prom, settled = inbox.promotion(v)
     if project:
         ids = {r[0] for r in inbox.lines(v) if r[2] == project}

@@ -309,14 +309,15 @@ def test_pipx_timeout_is_reported_not_raised(monkeypatch):
 
 # ---------- plugin files ----------
 
-def test_hooks_json_is_valid_and_wires_the_two_events():
+def test_hooks_json_is_valid_and_wires_the_three_events():
     d = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert set(d) == {"PostToolUse", "SessionStart"}
+    assert set(d) == {"PostToolUse", "SessionStart", "UserPromptSubmit"}
     post = d["PostToolUse"][0]
     assert set(post["matcher"].split("|")) == {"Write", "Edit", "MultiEdit"}
     assert "sb-hook.sh after-edit" in post["hooks"][0]["command"]
     assert "sb-hook.sh session-start" in d["SessionStart"][0]["hooks"][0]["command"]
-    for entry in (post, d["SessionStart"][0]):
+    assert "sb-hook.sh prompt" in d["UserPromptSubmit"][0]["hooks"][0]["command"]
+    for entry in (post, d["SessionStart"][0], d["UserPromptSubmit"][0]):
         assert entry["hooks"][0]["type"] == "command" and entry["hooks"][0]["timeout"] > 0
 
 

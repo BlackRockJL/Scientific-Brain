@@ -10,9 +10,10 @@ from datetime import date, datetime, timedelta
 from itertools import chain, permutations
 from pathlib import Path
 
-from . import inbox, usage
+from . import inbox, now, usage
 from .index import Index, fold, prepare
 from .links import cr, fm_end
+from .now import present_ids  # `now` is a local name in some functions here
 from .vault import WIKI, SbError, Vault, clean, read_raw, write_atomic
 
 SLEEPING, SNAP = "sleeping", "snapshot.tsv"  # .sb/ files: running sleep (start date, then shown/planned/verified ids), slug+hash of checked notes
@@ -770,9 +771,11 @@ def plan(v: Vault, idx, day: date) -> str:
            "parts: " + ", ".join(f"{k} {size[k]} of {eff[k]}" + ("" if k in limits else " (shared)") for k in usage.PARTS),
            "", f"## 1. Consolidate: {len(lines)} open inbox lines",
            "Settle each with `sb inbox resolve <id> --note <slug>` (extend or create the note first), `--drop` or `--wait`."]
+    was = now.latest(v) if lines else {}  # a line that was present is an instruction that ran out
     for id, d, proj, src, text in lines:
         n = inbox.age((id, d), day)
-        out.append(f"- `{id}` {n}d {proj}" + (" DUE" if n > lc["inbox_wait_days"] else "") + f": {text}" + (f" (source: {src})" if src else ""))
+        out.append(f"- `{id}` {n}d {proj}" + (" DUE" if n > lc["inbox_wait_days"] else "") + f": {text}" + (f" (source: {src})" if src else "")
+                   + (f" (was present until {now.fmt(was[id])})" if id in was else ""))
         sim = near(keys(text, 1), "", 3)
         listed.update(r[0] for r in sim)
         out += [f"  similar: {r[0]} ({r[4]})" for r in sim]
@@ -1275,10 +1278,11 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
             return fol(x, n) if n is not None else current(m, notes, x)
         checking = {follow(i.partition(":")[2], n) for i, n in work.items() if i.startswith("verify:")}
         lead = remembered_now(v, "lead", notes)
+        pres = present_ids(v)  # a line made present during the sleep is no one's work
         for item, n in work.items():
             kind, _, x = item.partition(":")
             if kind == "inbox":
-                left_k["inbox"] += x not in booked
+                left_k["inbox"] += x not in booked and x not in pres
             elif kind == "forget":
                 f_left += (gone := follow(x, n) in cands)
                 left_k["inbox" if follow(x, n) in lead else "upkeep"] += gone  # the lead is worked with the inbox (`plan`)

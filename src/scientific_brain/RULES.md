@@ -56,6 +56,20 @@ not hold instructions about how you should work; those belong in your own memory
 - `sb restore <slug>` brings a note back, drops the archive fields and counts as use; a note archived as `wrong`
   needs `--force`, so fix its text first.
 
+## Present
+
+Ask of a line: must the next session know this before it does anything, whatever the topic? Then it is pushed,
+not pulled: `sb capture "<line>" --now [--until WHEN]`. WHEN is `YYYY-MM-DD` (to 23:59) or `YYYY-MM-DDTHH:MM`;
+the default is 24 hours, at most {inbox_wait_days} days ahead.
+
+- Examples: a machine is busy, a connection is down, only paper X today, the user is away until Friday.
+- In doubt, make it present: an unneeded line costs context for one deadline, a missing one makes a session act wrongly.
+- Turn "until Friday" into a date, and say in your answer what is present until when.
+- The hooks name present lines in every session, and no sleep touches them. `sb now` lists them;
+  `sb now <id> --until WHEN` changes the deadline, `--end` ends it. Afterwards the line is an ordinary open inbox line.
+- What must hold for good is a rule (CLAUDE.md, memory), never a longer presence.
+- Subagents do not see the hooks: write the present lines that concern their task into the task.
+
 ## Reconsolidate
 
 - A retrieved note that turns out wrong or outdated is fixed in the same session, or archived (`--why wrong` or `superseded`, with `--superseded-by`). The note states the current truth; no correction banners.
@@ -72,7 +86,8 @@ sleep agent. It works in this order:
    condense, forget, notes to check again, dream. Every changed note must pass `sb check`.
    - Consolidate: settle every open inbox line with `sb inbox resolve`. Extend a similar note, or create one
      only with rank, then `--note <slug>`; otherwise `--drop` or `--wait` (at most {inbox_wait_days} days from capture; a DUE
-     line cannot wait again and expires at `sleep done`). Lines captured twice are promoted.
+     line cannot wait again and expires at `sleep done`). Lines captured twice are promoted. A line marked
+     "was present until" is an expired instruction: drop it unless it holds lasting knowledge. Lines marked `[present until …]` in `sb inbox` belong to no sleep: settle only the plan's lines.
    - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
      archive. `sb sleep verified <slug> ... --via <source|listed neighbour> --quote "<found there>"` marks a
      checked note, the quote (one per note) a number or phrase of it a readable source or the neighbour holds

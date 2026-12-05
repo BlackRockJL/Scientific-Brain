@@ -34,6 +34,10 @@ enforce:
   to correct a note while it is being used.
 - **Encoding specificity** (Tulving & Thomson 1973): retrieval needs a matching cue. Hence the `cue` field.
 - **Limited working memory** (Cowan 2001). Hence five gists per recall.
+- **Prospective memory:** the intention to think of something at the right time, which retrieval on demand cannot
+  serve, because nothing prompts the search (Einstein & McDaniel 1990). Hence present lines: an ordinary inbox
+  line with a deadline, which the hooks name in every session until it passes. There is one entry for new
+  material; the sleep decides afterwards what the line was worth, so no second store and no question to the user.
 
 Two findings are deliberately not over-interpreted: whether sleep prefers future-relevant memories is
 contested, and the synaptic homeostasis hypothesis is debated. The tool takes only the uncontroversial part:
@@ -57,6 +61,11 @@ growth needs periodic reduction.
   (start date, shown inbox lines, planned and verified notes, each line with the renames so far) are rewritten.
   Notes and the snapshot are replaced through a temporary file, so a crash leaves the old or the new text; `sb check`
   warns about a temporary file that a killed process left behind.
+- `now.tsv` (id, deadline, day written) is append-only like the other logs; the last row of an id counts. A line is
+  present while its deadline lies ahead, the line is in the inbox and open; `--drop` or `--note` ends it (`--wait` does not), and a sleep leaves
+  present lines out of its plan, its due check and its expiry. `now-seen/` holds one small JSON state per session
+  (the lines the session was told of), swept after 7 days and ignored by git; the prompt hook compares it with
+  `now.tsv` and prints only the difference, without opening the index.
 - A damaged `index.sqlite` is moved to `index.sqlite.broken` and rebuilt once (message on stderr). A locked index is
   waited for (10 s), then read as it is with a warning; an index not built yet gives "database is locked".
 - `sb rename` and `sb archive --fix-links` are all or nothing: if any note cannot be read or written, nothing is
@@ -345,8 +354,9 @@ so forget candidates stay faint. Without the extra the report carries a Mermaid 
 ## Rules and integration
 
 The rules exist once, as package data, and `sb rules` prints them; skills and the sleep agent call it, so
-rules and tool always match. The plugin ships four short skills, the `sleeper` agent and two hooks. The hooks
-call `sb hook`, which is silent unless an edited note fails `check` or a sleep is due.
+rules and tool always match. The plugin ships four short skills, the `sleeper` agent and three hooks. The hooks
+call `sb hook`, which is silent unless an edited note fails `check`, a sleep is due or a present line began,
+changed or ended.
 
 ## Related work
 

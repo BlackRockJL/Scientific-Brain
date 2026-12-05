@@ -1609,12 +1609,12 @@ def test_sleep_is_due_at_the_total_not_at_the_sum_of_the_parts(tmp_path):
     assert usage.sleep_due(Vault(root), 3, 0, TODAY, {"inbox": 35}) == "sleep due: 35 items waiting (inbox 35)"
 
 
-def test_rules_have_no_open_placeholder_and_stay_within_1200_words(tmp_path):
+def test_rules_have_no_open_placeholder_and_stay_within_1450_words(tmp_path):
     root = init_vault(tmp_path)
     write_log(root, "sleep.tsv", want(inbox=12, verify=6, upkeep=5))
     for where in (sb("unused", "rules"), sb(root, "rules")):
         code, out, _ = where
-        assert code == 0 and not re.search(r"\{\w*\}", out) and len(out.split()) <= 1200
+        assert code == 0 and not re.search(r"\{\w*\}", out) and len(out.split()) <= 1450
 
 
 def test_rules_state_the_capacity_and_describe_the_three_parts(tmp_path):

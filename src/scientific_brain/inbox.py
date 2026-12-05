@@ -43,9 +43,10 @@ def open_lines(v: Vault) -> list:
 
 
 def undecided(v: Vault, today: date) -> list:
-    """Open lines a sleep still has to decide: never booked, or booked as wait and now past inbox_wait_days."""
-    fin, wait = done(v), v.cfg["lifecycle"]["inbox_wait_days"]
-    return [r for r in open_lines(v) if r[0] not in fin or age(r, today) > wait]
+    """Open lines a sleep still has to decide: never booked, or booked as wait and now past inbox_wait_days; not present ones."""
+    from . import now  # now imports this module
+    fin, wait, pres = done(v), v.cfg["lifecycle"]["inbox_wait_days"], now.present_ids(v)
+    return [r for r in open_lines(v) if r[0] not in pres and (r[0] not in fin or age(r, today) > wait)]
 
 
 def age(row, today: date) -> int:
@@ -96,8 +97,9 @@ def expire_inbox(v: Vault, today: date, shown=None, asof: date | None = None) ->
     """Book open lines older than inbox_wait_days on day asof (default today) as expired, only those in shown if given;
     returns their ids. A due line cannot be put on wait again, so every due line left open expires. asof date.min:
     shown are the lines found due already, each expires if still open."""
-    wait, asof = v.cfg["lifecycle"]["inbox_wait_days"], asof or today
-    ids = [r[0] for r in open_lines(v) if (asof == date.min or age(r, min(asof, today)) > wait) and (shown is None or r[0] in shown)]
+    from . import now  # now imports this module
+    wait, asof, pres = v.cfg["lifecycle"]["inbox_wait_days"], asof or today, now.present_ids(v)  # a present line never expires
+    ids = [r[0] for r in open_lines(v) if r[0] not in pres and (asof == date.min or age(r, min(asof, today)) > wait) and (shown is None or r[0] in shown)]
     for i in ids:
         v.append(DONE, i, today.isoformat(), "expired")
     return ids

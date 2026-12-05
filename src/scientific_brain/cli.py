@@ -10,9 +10,8 @@ import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from statistics import median
 
-from . import __version__, inbox, review, sleep, update, usage
+from . import __version__, inbox, now, usage  # sleep, update, review and statistics are imported where used: the prompt hook needs none
 from .index import Index, fts5_available, match_query
 from .links import WHYS, archive_mark, archive_note, backlinks, rename, restore
 from .schema import TYPES, check, misplaced, project_error, skeleton
@@ -71,11 +70,13 @@ def cmd_init(a):
 
 def _sleep_note(v):
     """While a sleep runs, recall and show still count as use: the sleeper reads the note files instead."""
+    from . import sleep
     if sleep.running(v, usage.today()):
         print("sb: a sleep is running; this call counts as use (the sleeper reads note files)", file=sys.stderr)
 
 
 def cmd_recall(a):
+    from . import sleep
     v, idx = _vault_index()
     terms = [w for t in a.terms for w in t.split()]
     if match_query(terms)[0] is None:
@@ -200,10 +201,40 @@ def cmd_rename(a):
 
 def cmd_capture(a):
     v = find_vault()
+    if a.until is not None and not a.now:
+        raise SbError("--until needs --now")
+    if a.until is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.until.strip()) and a.text and re.fullmatch(r"\d{1,2}:\d{2}", a.text[-1]):
+        raise SbError(f"--until {a.until} is a bare date and the text ends in {a.text[-1]}: quote the time with the date, "
+                      '--until "YYYY-MM-DD HH:MM", or write YYYY-MM-DDTHH:MM')
     project = a.project or inbox.project_for_cwd(v)  # a folder_map project is held to `projects` like -p
     if project != "_unsorted" and (m := project_error(v, project)):
         raise SbError(m if a.project else f"{m}; it comes from sb.toml folder_map, fix it there or give -p")
+    if a.now:
+        id, until = now.capture(v, " ".join(a.text), project, a.source, usage.today(), a.until)
+        print(f"{id}\npresent until {now.fmt(until)}")
+        return
     print(inbox.capture(v, " ".join(a.text), project, a.source, usage.today()))
+
+
+def cmd_now(a):
+    v = find_vault()
+    if a.id is None:
+        if a.until is not None or a.end:
+            raise SbError("--until and --end need the id of an inbox line")
+        rows = now.present(v)
+        for until, (id, _, proj, src, text) in rows:
+            print(f"{id}  until {now.fmt(until)}  {proj}  {text}" + (f"  ({src})" if src else ""))
+        if not rows:
+            print("(nothing present)")
+    elif a.until is not None and a.end:
+        raise SbError("--until and --end exclude each other")
+    elif a.until is not None:
+        print(f"{a.id}: present until {now.fmt(now.extend(v, a.id, a.until))}")
+    elif a.end:
+        now.end(v, a.id)
+        print(f"{a.id}: no longer present")
+    else:
+        raise SbError("give --until WHEN or --end")
 
 
 def cmd_inbox(a):
@@ -212,7 +243,10 @@ def cmd_inbox(a):
         if a.note is not None and not a.note.strip():
             raise SbError("--note needs the slug of an existing note")
         outcome = f"note:{a.note}" if a.note is not None else "dropped" if a.drop else "wait"
-        inbox.resolve(v, a.id, outcome, day)
+        from . import sleep
+        if sleep.running(v, day) and a.id in (pres := now.present_ids(v)):  # a plan never holds a present line
+            raise SbError(f"inbox line {a.id} is present until {now.fmt(pres[a.id])}; it belongs to no sleep")
+        inbox.resolve(v, a.id, outcome, day)  # a booking other than wait closes the line, which ends its presence
         print(f"{a.id}: {outcome}")
         return
     if a.expired:
@@ -224,8 +258,9 @@ def cmd_inbox(a):
         return
     rows = [(r, inbox.age(r, day)) for r in inbox.open_lines(v) if not a.project or r[2] == a.project]
     rows = [x for x in rows if not a.due or x[1] > v.cfg["lifecycle"]["inbox_wait_days"]]
+    pres = now.present_ids(v)
     for (id, _, proj, src, text), n in rows:
-        print(f"{id}  {n}d  {proj}  {text}" + (f"  ({src})" if src else ""))
+        print(f"{id}  {n}d  {proj}  {text}" + (f"  ({src})" if src else "") + (f"  [present until {now.fmt(pres[id])}]" if id in pres else ""))
     if not rows:
         print("(no open inbox lines)")
 
@@ -241,6 +276,7 @@ def cmd_archive(a):
 
 
 def cmd_restore(a):
+    from . import sleep
     v, idx = _vault_index()
     try:
         src = v.find(a.slug, ("archive",))
@@ -263,6 +299,9 @@ def retired(v):
 
 
 def cmd_stats(a):
+    from statistics import median
+
+    from . import sleep
     v, idx = _vault_index()
     v.ignore_lock()
     day = usage.today()
@@ -273,6 +312,8 @@ def cmd_stats(a):
         print(f"by {name}: " + ", ".join(f"{k} {n}" for k, n in sorted(Counter(r[i] for r in rows if r[0] == "notes").items())))
     ages = [inbox.age(r, day) for r in op]
     print(f"inbox: {len(op)} open" + (f", oldest {max(ages)} days" if ages else ""))
+    if (n := len(now.present_ids(v))):
+        print(f"present: {n} (sb now)")
     p, t = inbox.promotion(v)
     print("promotion rate: " + (f"{p / t:.0%} ({p} of {t} settled)" if t else "n/a") + (f", {x} expired" if (x := len(inbox.expired(v))) else ""))
     s0 = usage.learned(v, day)
@@ -299,6 +340,7 @@ def cmd_stats(a):
 
 
 def cmd_sleep(a):
+    from . import sleep, update
     day = usage.today()
     if a.sub == "begin":
         v = find_vault()
@@ -344,8 +386,11 @@ def cmd_sleep(a):
 
 def cmd_hook(a):
     """Claude Code hooks: silent unless no vault is found, a sleep is due or an edited note fails `check`."""
+    if a.event == "prompt":  # before any index work: this runs on every prompt
+        return now.prompt()
     try:
         if a.event == "session-start":
+            from . import sleep, update
             if (m := update.mismatch(os.environ.get("CLAUDE_PLUGIN_ROOT"))):
                 print(m)
             try:
@@ -354,6 +399,7 @@ def cmd_hook(a):
                 print(f"Scientific Brain: {e} (see README, 'Where the vault lives').")
                 return 0
             v.ignore_lock()
+            now.session_start(v)
             n = sum(r[0] == "notes" for r in idx.counts())
             if (due := sleep.due(v, n, usage.today())):  # None while a sleep runs; a second session must not start one
                 print(f"Scientific Brain: {due}. Use the sleep skill.")
@@ -383,6 +429,7 @@ def cmd_hook(a):
 
 
 def cmd_review(a):
+    from . import review
     v, day = find_vault(), usage.today()
     try:
         if a.since and not DAY.fullmatch(a.since):
@@ -471,7 +518,8 @@ def terms_behind_dashes(args, values=("-n", "-p", "--project"), flags=("-h", "--
 HELP, NO_ATTACHED = ("-h", "--help"), "(?!)"  # a pattern nothing matches
 TEXT_COMMANDS = {  # command -> options of terms_behind_dashes: the commands that take a free text
     "recall": {},
-    "capture": dict(strict=True, values=("-p", "--project", "-s", "--source"), flags=HELP, attached=r"-p.+|--(project|source)=.*"),  # -sigma is a text
+    "capture": dict(strict=True, values=("-p", "--project", "-s", "--source", "--until"), flags=HELP + ("--now",),
+                    attached=r"-p.+|--(project|source|until)=.*"),  # -sigma is a text
     "new": dict(strict=True, values=("-p", "--project", "--why"), flags=HELP + ("--anyway",), attached=r"-p.+|--(project|why)=.*"),
     "archive": dict(strict=True, values=("--why", "--reason"), lists=("--superseded-by",), flags=HELP + ("--fix-links",),
                     attached=r"--(why|reason|superseded-by)=.*"),
@@ -516,6 +564,12 @@ def main(argv=None) -> int:
     sp.add_argument("text", nargs="+")
     sp.add_argument("-p", "--project")
     sp.add_argument("-s", "--source", default="")
+    sp.add_argument("--now", action="store_true", help="present: the hooks name the line in every session until --until (default 24 h)")
+    sp.add_argument("--until", metavar="WHEN", help="with --now: YYYY-MM-DD (to 23:59), 'YYYY-MM-DD HH:MM' or YYYY-MM-DDTHH:MM, at most 30 days ahead")
+    sp = cmd("now", cmd_now, "list present lines, or change one with an id and --until or --end")
+    sp.add_argument("id", nargs="?")
+    sp.add_argument("--until", metavar="WHEN", help="new deadline (a longer or shorter presence)")
+    sp.add_argument("--end", action="store_true", help="end the presence now")
     sp = cmd("inbox", cmd_inbox, "list open inbox lines, or settle one with 'resolve'")
     sp.add_argument("--due", action="store_true", help="only lines older than inbox_wait_days")
     sp.add_argument("--expired", action="store_true", help="list the lines that expired at a sleep instead of the open ones")
@@ -569,7 +623,7 @@ def main(argv=None) -> int:
     sp.add_argument("--since", metavar="YYYY-MM-DD", help="count use only from this day on")
     sp.add_argument("--top", type=count, help="notes per group in the Mermaid mind map (default 3, 6 for one project)")
     cmd("rules", cmd_rules, "print the agent rules")
-    cmd("hook", cmd_hook, "entry point for Claude Code hooks").add_argument("event", choices=("after-edit", "session-start"))
+    cmd("hook", cmd_hook, "entry point for Claude Code hooks").add_argument("event", choices=("after-edit", "session-start", "prompt"))
     argv = sys.argv[1:] if argv is None else list(argv)
     for n in (1, 2):
         if (name := " ".join(argv[:n])) in TEXT_COMMANDS:

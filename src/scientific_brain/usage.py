@@ -26,6 +26,13 @@ def stamp(day: date) -> str:
     return datetime.combine(day, t).isoformat(timespec="minutes")
 
 
+def now() -> datetime:
+    """The moment `stamp` writes: today with the current time to the minute (under SB_TODAY as there)."""
+    if os.environ.get("SB_TODAY"):
+        return datetime.fromisoformat(stamp(today()))
+    return datetime.now().replace(second=0, microsecond=0)
+
+
 def marker(v: Vault):
     """Begin of the running sleep from its marker: the time of its `begun` line (releases after 0.3.8), else the date of its
     first line (older releases); None without marker; ValueError if unreadable."""

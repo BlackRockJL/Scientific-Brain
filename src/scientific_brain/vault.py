@@ -42,7 +42,8 @@ LIMITS = {"title_words": 16, "body_words": 600, "links": 8, "min_coverage": 0.5}
 LIFECYCLE = {"inbox_wait_days": 30, "new_per_day": 3, "condense_coverage": 0.6, "max_promotion_rate": 0.25, "dream_pairs": 5}
 # Logs under .sb/ by (column of the date, leading fields that must be filled); a row failing this is junk and no row.
 ROWFORM = {"usage.tsv": (0, 4), "vetoes.tsv": (0, 2), "sleep.tsv": (0, 1), "seeds.tsv": (0, 3), "listed.tsv": (0, 2),
-           "condense.tsv": (0, 2), "unrelated.tsv": (0, 3), "unverifiable.tsv": (0, 2), "verified.tsv": (0, 3), "renames.tsv": (2, 3), "inbox-done.tsv": (1, 3)}
+           "condense.tsv": (0, 2), "unrelated.tsv": (0, 3), "unverifiable.tsv": (0, 2), "verified.tsv": (0, 3), "renames.tsv": (2, 3), "inbox-done.tsv": (1, 3),
+           "now.tsv": (1, 2)}
 OUTCOME = re.compile(r"(wait|dropped|expired|note:.+)\Z")  # third column of inbox-done.tsv: a row cut off inside it is no booking
 _DAYS = {}  # text -> whether it opens with a calendar day (YYYY-MM-DD, then end, T or blank)
 PER_VAULT = ("title_words", "body_words", "links")  # the keys of [limits] that sb.toml sets
