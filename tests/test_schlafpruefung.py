@@ -34,7 +34,7 @@ def one_at_a_time(tmp_path, monkeypatch, *slugs):
     root = init_vault(tmp_path)
     for i, s in enumerate(slugs):
         mk(root, s, i)
-    mk(root, "nb", 99, body="It bears on " + " ".join(f"epsilon{i}x" for i in range(10)) + ".\n")  # a checked neighbour,
+    mk(root, "nb", 99, body="It bears on " + ", ".join(f"epsilon{i}x and alpha{i}x beta{i}x" for i in range(10)) + ".\n")  # a checked neighbour,
     # never on a list: it shares the gist word of each note, so a plan lists it under them to compare with (F7)
     assert sb(root, "sleep", "baseline")[0] == 0
     for i, s in enumerate(slugs):  # changed after the baseline: unchecked again
@@ -99,10 +99,11 @@ def test_verified_names_a_source_or_a_neighbour_and_logs_it(tmp_path, monkeypatc
     code, _, err = sb(root, "sleep", "verified", "n1", "--via", "data/run.csv")  # a file, but not among the note's sources
     assert code == 2 and "add it to the sources: of n1 first" in err
     assert "verified:" not in (root / "notes" / "p" / "n1.md").read_text(encoding="utf-8")
-    assert sb(root, "sleep", "verified", "n1", "--via", "src/ftcs.py")[0] == 0  # an entry of its sources:
+    name = Vault(root).read("notes/p/n1.md").get("sources")[0]  # an entry of its sources:
+    assert sb(root, "sleep", "verified", "n1", "--via", name, *quote_args(root, name, ["n1"]))[0] == 0
     assert sb(root, "sleep", "verified", "n1", "--via", "nb", *quote_args(root, "nb", ["n1"]))[0] == 0  # or a neighbour note (with a quote)
     rows = [r.split("\t") for r in (root / ".sb" / "verified.tsv").read_text(encoding="utf-8").splitlines()]
-    assert [r[:3] for r in rows] == [[TODAY.isoformat(), "n1", "src/ftcs.py"], [TODAY.isoformat(), "n1", "nb"]]
+    assert [r[:3] for r in rows] == [[TODAY.isoformat(), "n1", name], [TODAY.isoformat(), "n1", "nb"]]
 
 
 # ---- 2. a veto says why this note's content still holds ---------------------------------------------------------------

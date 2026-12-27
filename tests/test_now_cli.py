@@ -345,7 +345,7 @@ def test_dropping_a_present_line_ends_its_presence(tmp_path):
 def test_promoting_a_present_line_ends_its_presence(tmp_path):
     v = make_vault(tmp_path)
     i, _ = cap(v, "gamma is busy", "--now")
-    assert sb(v, "inbox", "resolve", i, "--note", "scheme-choice")[0] == 0
+    assert sb(v, "inbox", "resolve", i, "--note", "scheme-choice", "--anyway")[0] == 0
     assert listing(v) == []
 
 

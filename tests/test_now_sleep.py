@@ -290,7 +290,7 @@ def test_resolving_a_present_line_while_a_sleep_runs_is_refused(tmp_path):
     i, _ = cap(v, "gamma is busy with the zeolite run", "--now")
     assert sb(v, "sleep", "begin")[0] == 0
     before = rows(v, "inbox-done.tsv")
-    for arg in (["--drop"], ["--wait"], ["--note", "scheme-choice"]):
+    for arg in (["--drop"], ["--wait"], ["--note", "scheme-choice", "--anyway"]):
         code, out, err = sb(v, "inbox", "resolve", i, *arg)
         assert code == 2 and out == "" and f"{i} is present until 2026-12-05 12:00; it belongs to no sleep" in err and err.startswith("sb: error:")
     assert rows(v, "inbox-done.tsv") == before == [] and present_ids(v) == [i]
@@ -322,7 +322,7 @@ def test_the_sleep_may_promote_what_an_instruction_taught(tmp_path, at):
     v = make_vault(tmp_path)
     i, _ = cap(v, "the cluster needs module foo loaded before mpirun", "--now")
     at("2026-12-06T09:00")
-    sleep_once(v, resolve=[(i, "--note", "scheme-choice")])
+    sleep_once(v, resolve=[(i, "--note", "scheme-choice", "--anyway")])
     assert [r[2] for r in rows(v, "inbox-done.tsv") if r[0] == i] == ["note:scheme-choice"]
     assert "promotion rate: 100% (1 of 1 settled)" in sb(v, "stats")[1]
 
@@ -330,7 +330,7 @@ def test_the_sleep_may_promote_what_an_instruction_taught(tmp_path, at):
 def test_resolving_a_present_line_in_the_middle_of_its_presence_is_allowed(tmp_path):
     v = make_vault(tmp_path)
     i, _ = cap(v, "gamma is busy with the zeolite run", "--now")
-    assert sb(v, "inbox", "resolve", i, "--note", "scheme-choice")[0] == 0
+    assert sb(v, "inbox", "resolve", i, "--note", "scheme-choice", "--anyway")[0] == 0
     assert listing(v) == [] and f"`{i}`" not in plan(v)
     assert rows(v, "inbox-done.tsv") == [[i, "2026-12-04", "note:scheme-choice"]]
 

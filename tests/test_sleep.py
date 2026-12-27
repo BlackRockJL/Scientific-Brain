@@ -283,8 +283,8 @@ def test_stale_sleep_marker_stops_tagging_work(tmp_path):
 def test_whole_sleep_counts_and_promotion_warning(tmp_path):
     v = make_vault(tmp_path)
     sb(v, "sleep", "begin")
-    assert sb(v, "inbox", "resolve", "5c4c87", "--note", "richardson-error-estimate")[0] == 0
-    assert sb(v, "inbox", "resolve", "c0e92f", "--note", "observed-convergence-order")[0] == 0
+    assert sb(v, "inbox", "resolve", "5c4c87", "--note", "richardson-error-estimate", "--anyway")[0] == 0
+    assert sb(v, "inbox", "resolve", "c0e92f", "--note", "observed-convergence-order", "--anyway")[0] == 0
     assert sb(v, "inbox", "resolve", "d51838", "--drop")[0] == 0
     assert sb(v, "archive", "morton-mayers-assessment", "--why", "faded")[0] == 0
     sb(v, "sleep", "veto", "scheme-choice", "still needed")
@@ -304,14 +304,14 @@ def test_promotion_warning_needs_a_clear_rise_over_the_vaults_own_share(tmp_path
     inb.write_text(inb.read_text() + "".join(f"{i:06x}\t2026-11-07\theat\t\tline {i}\n" for i in range(17)))
     sb(v, "sleep", "begin")
     for id in ("5c4c87", "c0e92f", "000000"):
-        assert sb(v, "inbox", "resolve", id, "--note", "scheme-choice")[0] == 0
+        assert sb(v, "inbox", "resolve", id, "--note", "scheme-choice", "--anyway")[0] == 0
     for id in ["d51838"] + [f"{i:06x}" for i in range(1, 7)]:
         assert sb(v, "inbox", "resolve", id, "--drop")[0] == 0
     out = sb(v, "sleep", "done", "ten lines")[1]
     assert "warning" not in out, out  # 3 of 10 against 20 %: no clear rise
     sb(v, "sleep", "begin")
     for i in range(7, 17):
-        assert sb(v, "inbox", "resolve", f"{i:06x}", "--note", "scheme-choice")[0] == 0
+        assert sb(v, "inbox", "resolve", f"{i:06x}", "--note", "scheme-choice", "--anyway")[0] == 0
     out = sb(v, "sleep", "done", "ten more lines")[1]
     assert "warning: 13 of 20 inbox lines settled in the last 7 days were promoted (65%), clearly more than the vault's own 20%" in out, out
 
@@ -501,7 +501,7 @@ def test_done_keeps_expired_lines_apart_and_findable(tmp_path):
                    "bbbbbb\t2026-11-07\theat\t\tgood line\n")
     sb(v, "sleep", "begin")
     sb(v, "sleep", "plan")
-    assert sb(v, "inbox", "resolve", "bbbbbb", "--note", "scheme-choice")[0] == 0
+    assert sb(v, "inbox", "resolve", "bbbbbb", "--note", "scheme-choice", "--anyway")[0] == 0
     out = sb(v, "sleep", "done", "s")[1]
     assert out.splitlines()[0].startswith("slept 2026-11-08: 1 inbox lines settled (1 promoted), 1 expired, ")
     assert "expired aaaaaa: stale remark about quantum tunnelling" in out

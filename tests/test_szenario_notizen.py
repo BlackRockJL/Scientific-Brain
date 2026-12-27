@@ -206,7 +206,7 @@ def test_the_same_line_captured_twice_stays_two_lines_and_is_offered_as_a_pair(t
     pairs = [set(re.findall(r"`(\w+)`", ln)) for ln in plan.split("\n") if ln.startswith("- captured twice")]
     assert {a, b} in pairs or {a, c} in pairs or {b, c} in pairs, f"pairs offered: {pairs}; ids {a, b, c}"
     for i in (a, b, c):
-        sim.run(v, "inbox", "resolve", i, "--note", slugs[0])
+        sim.run(v, "inbox", "resolve", i, "--note", slugs[0], "--anyway")
     sim.run(v, "sleep", "done", "pair settled")
     assert open_n(v) == 0 and all(inbox.done(Vault(Path(v)))[i][1] == f"note:{slugs[0]}" for i in (a, b, c))
 
@@ -304,7 +304,7 @@ def test_lines_from_unmapped_folders_are_unsorted_and_get_their_project_when_pro
     rng, vocab = random.Random(3), sim.Vocab(random.Random(4))
     for k, i in enumerate(ids):
         slug = sim.new_note(v, rng, vocab, "beta" if k % 2 else "alpha", "finding")
-        sim.run(v, "inbox", "resolve", i, "--note", slug)
+        sim.run(v, "inbox", "resolve", i, "--note", slug, "--anyway")
     for i in mapped:
         sim.run(v, "inbox", "resolve", i, "--drop")
     sim.run(v, "sleep", "done", "sorted")
@@ -321,7 +321,7 @@ def test_the_promotion_warning_is_quiet_at_a_normal_promotion_rate(tmp_path, mon
         ids = [cap(v, f"day {k} line {j} about the eigenvalue spread {j * 17 + k}") for j in range(10)]
         sim.run(v, "sleep", "begin")
         for j, i in enumerate(ids):
-            sim.run(v, "inbox", "resolve", i, *(("--note", slugs[0]) if j < 7 else ("--drop",)))
+            sim.run(v, "inbox", "resolve", i, *(("--note", slugs[0], "--anyway") if j < 7 else ("--drop",)))
         warned.append("warning" in sim.run(v, "sleep", "done", f"sleep {k}"))
     assert sum(warned) <= 2, f"the promotion warning fired in {sum(warned)} of 8 sleeps at 70 % promotion ({warned})"
 
@@ -338,6 +338,8 @@ def test_a_note_lives_from_new_to_restore_with_links_use_and_check_intact(tmp_pa
     path = v / "notes" / "heat" / "rate-law.md"
     code, err = hook(v, path)
     assert code == 2 and "rate-law.md" in err and "TODO" in err, f"hook on the skeleton: {code} {err!r}"
+    (v / "tests").mkdir()
+    (v / "tests" / "sim.py").write_text("# fitted rate of run seven\n", encoding="utf-8")  # the source it names
     sim.write_note(v, "rate-law", "heat", "finding", "Rate law fitted to run seven", "when the rate of run seven matters",
                    "The fitted rate of run seven is 3.5e-8 per step at tolerance 1e-6.", "2026-11-02", extra={"sources": "[tests/sim.py]"})
     assert hook(v, path)[0] == 0 and sim.run(v, "check", "--changed").startswith("checked 0 notes")
@@ -548,13 +550,13 @@ def test_a_failed_write_while_verifying_can_be_repeated_and_loses_no_verificatio
         sim.edit_note(v, sim.notes_dir(v)[s], "Changed after the check.", "2026-11-02")
     sim.run(v, "sleep", "begin")
     sim.run(v, "sleep", "plan")
-    other = via(v, *slugs)  # what all three may name: their common source (F7: not any note)
+    other = vargs(v, *slugs)  # what all three may name: their common source (F7: not any note), with a quote for each
     with monkeypatch.context() as m:
         fsync_fails_at(m, 2)
-        code, _, err = sb(v, "sleep", "verified", *slugs, "--via", other)
-    assert code == 2 and "Traceback" not in err and not temps(v), (code, err, temps(v))
+        code, _, err = sb(v, "sleep", "verified", *slugs, *other)
+    assert code == 2 and "--via" not in err and "Traceback" not in err and not temps(v), (code, err, temps(v))
     assert " 0 errors" in sim.run(v, "check")
-    sim.run(v, "sleep", "verified", *slugs, "--via", other)
+    sim.run(v, "sleep", "verified", *slugs, *other)
     sim.run(v, "sleep", "done", "after the retry")
     assert verify_queue(v) == 0, f"unchecked after the retry: {verify_queue(v)}"
 

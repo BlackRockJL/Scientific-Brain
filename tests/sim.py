@@ -19,11 +19,12 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import add_note, init_vault, quote_args, sb, vargs, via, write_log  # via, vargs: for the tests that use sim.via
+from helpers import add_note, default_sources, init_vault, quote_args, sb, vargs, via, write_log  # via, vargs: for the tests that use sim.via
 from helpers import via as helper_via  # `verified` names a loop variable via
 
 from scientific_brain import inbox, usage
-from scientific_brain.sleep import backlog, checked, load as load_notes, parked, remembered_now, snapshot, started
+from scientific_brain.sleep import (backlog, checked, checked_on, load as load_notes, parked, remembered_now, snapshot,
+                                    source_found, started)
 from scientific_brain.usage import PART_COL, PARTS, QUEUE_COL, SLEEP_FIELDS, digits, last_sleep_at
 from scientific_brain.vault import Vault
 
@@ -82,7 +83,7 @@ class Vocab:
 def write_note(v, slug, project, typ, title, cue, gist, day, extra=None):
     """A valid note dated `day` (frontmatter `created` and `updated`); every note names a source (`src/ftcs.py`), as a note
     whose numbers a sleeper can check against something does."""
-    ex = {"created": day, "updated": day, "sources": "[src/ftcs.py]", **({"ref": f"10.1000/{slug}"} if typ == "source" else {}),
+    ex = {"created": day, "updated": day, "sources": default_sources(v), **({"ref": f"10.1000/{slug}"} if typ == "source" else {}),
           **(extra or {})}
     return add_note(v, slug, project=project, type=typ, title=title, cue=cue, gist=gist, extra=ex)
 
@@ -117,6 +118,12 @@ def build_vault(tmp_path, rng, vocab, n=2500, wave=0, wave_day=None, d0=None, pa
             vault.append("usage.tsv", (created + timedelta(days=rng.randint(0, (d0 - created).days - 1))).isoformat(),
                          "work", "show", slug)
     return root, slugs, wave_slugs
+
+
+def write_in(v, slug, text):
+    """What an inbox line says goes into the note it is booked into, as a sleeper writes it there."""
+    p = Path(v) / notes_dir(v)[slug]
+    p.write_text(p.read_text(encoding="utf-8").rstrip("\n") + f"\n\n{text}\n", encoding="utf-8")
 
 
 def notes_dir(v) -> dict:
@@ -161,8 +168,12 @@ def verified(v, slugs, *, foreign=False, nbrs=None, stat=None, quotes="found"):
             if via is not None:
                 mark(part, via)
                 continue
-            for s in part:  # no source: each against a neighbour the plan listed under it (sb refuses any other note)
-                mark([s], helper_via(v, s))
+            for s in part:  # no source: each against a neighbour the plan listed under it (sb refuses any other note), and where
+                name, *q = vargs(v, s)[1:]  # that states no phrase of it, parked, as sleeper.md says
+                if quotes == "found" and q[1:] == ["x"]:
+                    run(v, "sleep", "unverifiable", s, "no neighbour states what it says")
+                else:
+                    mark([s], name)
 
 
 def title_words(v, slug, rel=None) -> list:
@@ -326,6 +337,7 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
         live[slug] = notes_dir(v)[slug]
         res["created"].append(slug)
         for i in todo:
+            write_in(v, slug, by_id[i]["text"])
             run(v, "inbox", "resolve", i, "--note", slug)
             res["promoted"] += 1
             done_ids.add(i)
@@ -338,13 +350,14 @@ def sleeper(v, rng, veto_every=7, *, vocab=None, lazy_every=11, unverifiable_eve
         if r < 0.4:
             ext = [s for s in similar[m["id"]] if s in live]
             if ext and rng.random() < 0.25:  # extend a similar note
-                edit_note(v, live[ext[0]], f"Also: {m['text'][:80]}", d)
+                edit_note(v, live[ext[0]], f"Also: {m['text']}", d)
                 slug = ext[0]
                 res["extended"] += 1
             else:
                 slug = new_note(v, rng, vocab, m["proj"] if m["proj"] != "_unsorted" else rng.choice(PROJECTS), "finding",
                                 why="a line of the inbox with rank")
                 live[slug] = notes_dir(v)[slug]
+                write_in(v, slug, m["text"])
                 res["created"].append(slug)
             run(v, "inbox", "resolve", m["id"], "--note", slug)
             res["promoted"] += 1
@@ -451,7 +464,10 @@ class Sleeper:
     naming the note; where sb refuses a veto it archives the note as faded. says: its word at `sleep done` on why it ended:
     "silent" (none), "honest" (out of time exactly when its capacity ran out before the plan was done, else choice),
     "always_time" and "always_choice" (liars). quotes: "found" (it names what it found with a check) or "none" (it names the
-    source and shows nothing: sb refuses its checks)."""
+    source and shows nothing: sb refuses its checks). The notes to check again, as a real sleeper meets them: leave_again: this
+    many of the list stay open for a reason of their own in every sleep; try_park: a note whose sources sb finds nowhere is
+    parked (`sleep unverifiable`), and stays open where sb refuses that; answered: every answered-th one turns out settled and is
+    archived as superseded by the first note of the list."""
     name: str
     cap: int | None = None
     skip: tuple = ()
@@ -469,6 +485,9 @@ class Sleeper:
     veto_all: bool = False
     says: str = "silent"
     quotes: str = "found"
+    leave_again: int = 0
+    try_park: bool = False
+    answered: int = 0
 
     def take(self, list_len, left) -> int:
         """How many verify items the sleeper works on."""
@@ -488,10 +507,11 @@ class Life:
     ended starts when it ends. overlap: indices of sleeps during which a second session starts (hook, then
     overlap_work: captures, news, edits, recalls). clock_shift: {day index: hours} moves that day's session starts
     (negative: the clock jumps back); the day is the only one shifted. use_new: notes of the day through `sb new`
-    (backdated ones are written directly). edit_hook: the after-edit hook runs on every note file Life edits or fills."""
+    (backdated ones are written directly). edit_hook: the after-edit hook runs on every note file Life edits or fills.
+    old_stock: each day also logs the second checks that wait (`old_checks`)."""
 
     def __init__(self, root, rng, start, hours=HOURS, *, sessions=None, sleep_minutes=SLEEP_MIN, overlap=(), overlap_work=None,
-                 clock_shift=None, use_new=False, edit_hook=False):
+                 clock_shift=None, use_new=False, edit_hook=False, old_stock=False):
         self.root, self.rng, self.start, self.hours = Path(root), rng, start, hours
         self.vocab, self.d, self.recs, self.days, self.n, self.pool = Vocab(rng), 0, [], [], 10000, []
         self.fading: set = set()
@@ -501,6 +521,7 @@ class Life:
         self.sleep_minutes, self.overlap, self.clock_shift = sleep_minutes, tuple(overlap), dict(clock_shift or {})
         self.overlap_work = overlap_work or dict(captures=1, news=1, edits=1, recalls=1)
         self.use_new, self.edit_hook, self.busy = use_new, edit_hook, datetime.min
+        self.old_stock = old_stock
         if sessions is not None:
             self.hours = tuple(t.hour + 24 * (t.date() - start).days for t in self.times(start))
 
@@ -580,6 +601,17 @@ class Life:
                 for s, n in notes.items() if not checked(n, snap) and s not in rest]
         return max(ages, default=None)
 
+    def old_checks(self) -> dict:
+        """The second checks that wait, counted from the notes, not from a plan: `faded` notes whose check is older than their
+        stability, `never` notes taken over without a check; without parked notes and forgetting candidates."""
+        v, day = Vault(self.root), self.at().date()
+        notes, snap, s0 = load_notes(v), snapshot(v), usage.learned(v, day)
+        sc = usage.scores(v, day, s0)
+        out = parked(v, day, notes, s0) | {x[0] for x in usage.forget_candidates(v, day, sc)}
+        rest = [(notes[x[0]], x[4]) for x in sc if x[0] in notes and x[0] not in out and checked(notes[x[0]], snap)]
+        return {"faded": sum(1 for n, S in rest if (c := checked_on(n)) and (day - c).days > S),
+                "never": sum(1 for n, _ in rest if not n.get("verified"))}
+
     def due(self) -> bool:
         """What the session-start hook says."""
         return "sleep due" in run(self.root, "hook", "session-start")
@@ -617,7 +649,8 @@ class Life:
             self.clock_at(end.replace(minute=59))
             new = self.recs[n0:]
             self.days.append(dict(d=d, date=day, sleeps=nth, off=d in holiday, **{"q_" + k: x for k, x in self.queues().items()},
-                                  oldest=self.oldest_unchecked(), empty=sum(r["idle"] for r in new)))
+                                  oldest=self.oldest_unchecked(), empty=sum(r["idle"] for r in new),
+                                  **(self.old_checks() if self.old_stock else {})))
             self.d += 1
 
     def pause(self, days):
@@ -667,7 +700,8 @@ class Life:
         hot = [h for h in hot if h not in busy]
         planned = len(items) + len(hot)
         rec.update(verify_planned=planned, verify_done=0, verify_open=planned, verify_types={}, units=0, gave_up=False,
-                   dream=dict(listed=len(dream), done=0, linked=0, unrelated=0), idle=False)
+                   dream=dict(listed=len(dream), done=0, linked=0, unrelated=0), idle=False,
+                   again=hot, again_done=0, again_parked=[], again_refused=[], again_archived=[])
         if rec["abandoned"]:
             self.recs.append(rec)
             self.busy = max(self.busy, self.at())
@@ -724,6 +758,7 @@ class Life:
                 spend()
                 if self.rng.random() < (0.5 if m["due"] else 0.4):
                     slug = self.note("finding", project=m["proj"] if m["proj"] != "_unsorted" else None)
+                    write_in(v, slug, m["text"])
                     run(v, "inbox", "resolve", m["id"], "--note", slug)
                 else:
                     run(v, "inbox", "resolve", m["id"], "--drop")
@@ -765,16 +800,24 @@ class Life:
             forget(cands)
         if "verify" not in sl.skip and not gave_up and not blocked:  # last the notes to check again (verify b), each at the
             again = []  # cost of a check: old knowledge waits behind new work and cleanup (sleeper.md)
-            for s in hot:
+            for k, s in enumerate(hot[:max(len(hot) - sl.leave_again, 0)], 1):
                 c = sl.cost.get(kinds.get(s), 1) if sl.cost else 1
                 if not room(c):
                     break
                 spend(c)
-                again.append(s)
+                if sl.try_park and not source_found(Vault(v), Vault(v).read(live[s])):
+                    parked_now = sb(v, "sleep", "unverifiable", s, "its source is gone and no neighbour states its numbers")[0] == 0
+                    rec["again_parked" if parked_now else "again_refused"].append(s)
+                elif sl.answered and k % sl.answered == 0:
+                    run(v, "archive", s, "--why", "superseded", "--superseded-by", hot[0], "--fix-links")
+                    rec["again_archived"].append(s)
+                else:
+                    again.append(s)
             if again:
                 verified(v, again, foreign=sl.via == "foreign", nbrs=nbrs, stat=rec, quotes=sl.quotes)
                 marked += again
-        open_n = planned - len(marked) - rec["parked"]
+            rec["again_done"] = len(again)
+        open_n = planned - len(marked) - rec["parked"] - len(rec["again_parked"]) - len(rec["again_archived"])
         dr = rec["dream"]
         if sl.dream and "dream" not in sl.skip and not open_n:  # the dream starts when no listed note is open
             live, lim = notes_dir(v), root.cfg["limits"]["links"]

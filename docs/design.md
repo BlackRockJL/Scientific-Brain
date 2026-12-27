@@ -50,11 +50,13 @@ growth needs periodic reduction.
 - Archived notes carry `archived`, `archived_why` (`faded`, `superseded`, `wrong`) and, where needed,
   `archived_reason` and `superseded_by`. Without the reason, a faded but true note and a wrong one would look
   the same; restoring a `wrong` note requires `--force`.
+  A note named as successor gets a full review (`successor` in the use log), and the sleep that named it cannot let it fade: a question and
+  its answer once left within a second of each other.
 - Inbox, inbox results, usage, renames, vetoes, sleeps, unrelated pairs, listed and verified notes are append-only TSV files under `.sb/`. Commands that
   read before they write (capture, inbox resolve, rename, archive, restore, sleep begin, baseline, verified and done,
   and the one-time migration of the snapshot) hold a lock on `.sb/lock`, so parallel sessions can append without
   losing lines, identical ones included. A `.gitignore` written by `sb init` ignores the lock file; an older one gets
-  the line once, from `sb stats` or the session-start hook. `unrelated.tsv`, `listed.tsv` and `verified.tsv` carry on each row the
+  the line once, from `sb stats` or the session-start hook. `unrelated.tsv`, `listed.tsv`, `again.tsv` and `verified.tsv` carry on each row the
   number of renames so far. Only `index.sqlite` (cache), `snapshot.tsv` (content hashes of the checked notes,
   each row with the number of renames it already accounts for and the version of the hash, so a freed name keeps its
   own row and a changed hash migrates once, without making unchanged notes unchecked) and the `sleeping` marker
@@ -169,6 +171,9 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
 
 - **Consolidate:** each open inbox line with its three most similar notes; pairs of similar inbox lines mark a
   finding captured twice.
+  A line is booked into a note only if the note holds at least half of its words or half of its numbers (half, as for a hit of
+  `recall`), else `resolve` refuses and names what is missing; `--anyway` insists. Of 642 real bookings 12 fell below in both, two
+  of them into the wrong note; the same lines against another note of the project fell below 592 times.
 - **Condense:** for each note updated since the last sleep, and in turn for the others (each note on one day of a
   30-day cycle, the shortest rest a note can learn, every day since the last sleep counting, so each note is compared
   before it can fade and a pair no plan could list returns), a search with the eight rarest words of its title
@@ -197,8 +202,19 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
   plan listed after their last `verified` go to the back, the longest unlisted first (`.sb/listed.tsv`), so notes that
   cannot be checked do not starve the others, while a checked note edited again keeps its place; then edited notes before never-checked ones, newer first, ties by slug. Then,
   with room left, the notes to check again: a check fades like the note, so a note whose last `verified` is older than
-  its own stability comes back, the most active first; after them the notes a baseline took over without a check, the
-  most active first. Forget candidates never: whether a note is needed comes first. Each listed note gets three
+  its own stability comes back; with them the notes a baseline took over without a check. Each the most active first, one of each in
+  turn, since faded checks keep coming in and the never checked would wait behind them for good. One the last
+  finished sleep listed and left goes behind the others once (`.sb/again.tsv`), so notes nothing settles never hold the places.
+  A sleep checks at most ten of them again (`RECHECKS`, decided 2026-12-27): with 54 on the list a sleeper took 17 minutes for 82 notes
+  and only looked for a quote. The stock shrinks more slowly, or not at all while many checks fade; a check means something instead.
+  They are set by the first plan of a sleep: a later one repeats what is left of them and adds none, else a sleeper that plans again for
+  its new notes, as it is told to, finds the room filled up each time and never ends (a trial sleep of December 2026: 26, 30, 46).
+  `sb stats` shows this stock, and `sb review` warns when it does not shrink. Beside the list stand at most five core notes
+  (`overtaken`): notes more notes link to than a note may link itself, checked more than a week ago, with the notes of the last week
+  that are close to them in rare words. A check compares a note with its sources, not with what came since, and a full note met no
+  new one in a dream, so a rule 42 notes link to went on stating a value the code had given up. They are extra: no part of the plan's size. A check dates the whole
+  note, so a core note is checked at its own source like any other: compared with the newer notes alone, two of two sampled kept an outdated head
+  under a fresh date (trial sleep of 2026-12-27; of the ten checked again none of four sampled did). Forget candidates never: whether a note is needed comes first. Each listed note gets three
   neighbours to compare with.
   `sleep verified <slug> ... --via <source or neighbour> --quote "<number or phrase>"` names what the notes were compared with: an entry of each
   note's `sources:` (a file not listed there is refused until it is) or a neighbour that bears on it: during a sleep
@@ -207,25 +223,34 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
   holds date, slug, that name and renames so far. sb cannot see whether a check happened, but it can see what a check found
   (FB 5): where it can read what `--via` names (a source entry that is a local text file, or a neighbour note) it wants one
   `--quote` per note, a number or phrase of the note that stands in that file or note word for word (case and white space aside, as a whole
-  word or number: 3.2 is not in 13.25), and refuses a quote that is not in the note, not in the source, or has no number or word of its own;
+  word or number: 3.2 is not in 13.25, a decimal comma counts as a point), and refuses a quote that is not in the note, not in the source, or shows no
+  comparison (`grips`): against a note it takes a phrase of two words of its own or a number with such a word, against a file also a number of
+  three digits or more, a code name, or one of `names`: a label (`thm:a2`), a class name, a path, a short code, a formula. A number of two digits stands in
+  almost any file (in December 2026 38 of 138 quotes were bare numbers, and 4 of 7 sampled notes marked with one were wrong). Of 235 real checks against a neighbour 215 share such a phrase, with another note of the project
+  only 67, while a bare number is shared with 190 of those and says nothing. The quote is kept in `verified.tsv`;
   naming the source alone had let a sleeper mark notes without looking (2 of 6 `verified` notes of the audit had no cover). A source sb
-  cannot read (a URL, a binary file, no local file) stays a name as before; no threshold, no sampling. What stays: a phrase both texts
-  hold is shared words, not proof that the figure is right, and a sleeper can quote a common word of the title; the quote makes a lazy check cost a look
+  cannot read (a URL, a DOI, a binary file, a talk) is a name: sb looks nothing up, but wants a quote the note states and logs it as
+  `unchecked: …`. What is no file (a folder, a device, a path that is gone, the note itself) is refused, since nothing was compared with
+  it: `--via /dev/null --quote x` had marked a note as checked. A file in a folder the entries name counts as a source. What stays: a phrase both texts
+  hold is shared words, not proof that the figure is right; the quote makes a lazy check cost a look
   into the file, not a correct one. A note with nothing to name has to be parked instead. Once a plan of the sleep
-  ran, `verified` and `unverifiable` take only notes one of its plans listed to check (`verified` also the most
-  ones to check again): the first plan's list and what a later plan showed, such as a note created or changed during the
+  ran, `verified` and `unverifiable` take only notes one of its plans listed to check, new or to check again: the first plan's list and what a later plan showed, such as a note created or changed during the
   sleep (a later plan lists the notes it shows under verify in the marker). A note on no list is refused with the
   advice to plan again; before the first plan there is no list, and nothing is refused for it.
   A note that neither a source nor its neighbours can check is parked with `sleep unverifiable <slug> "reason"`
-  (only a note on this sleep's verify lists that is not yet checked; refused while one of its `sources:`, or a word of
-  one with a `/`, exists as a file; `.sb/unverifiable.tsv` holds date, slug, reason, renames so far and content hash).
+  (only a note on this sleep's verify lists that this sleep has not checked; a note to check again too, else one whose source is
+  gone comes back in every sleep and is left open each time; refused while one of its `sources:`, or a word of
+  one with a `/`, exists and holds something of the note, a folder by its first 200 files; `.sb/unverifiable.tsv` holds date, slug, reason, renames so far and content hash).
+  Where a readable source holds no quote that could be taken, the note may be parked too (else it could neither be checked nor parked);
+  the row keeps size and time of the source files, and the note returns once one changed and holds such a quote.
   It leaves the backlog, the plan, the left-over count and the plan size until its content changes, a source file
   appears, or its rest ends. The rest is that of a rejected pair (see Dream), grown only by parkings of the
   note's present content, longer for each further one; a restored note (`restore --force`) is not parked.
 - **Dream:** up to five pairs of notes that are not linked yet, outside the budget so that they are
   never crowded out. Seeds are the notes new or changed since the last sleep, then the most active ones (at most
   20); for each, a search with its eight rarest words gives related notes, which are cut by the checks for
-  existing links, condense pairs and near-duplicates (coverage), the link limit and locked pairs, and by one
+  existing links, condense pairs and near-duplicates (coverage), the link limit (two full notes; a full one still meets a note with room, which takes the link, since the core notes are the
+  full ones) and locked pairs, and by one
   appearance per note and sleep. Two pairs across projects, two within one (one kind fills up for the other), and
   one far pair: a concept or derivation among the fifty most active against a finding or question of another
   project sharing at most one key word of title and cue, picked by a daily hash. The agent judges each pair and
@@ -272,7 +297,10 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
   plans on two days in a row set the limit), unless the sleeper got less done than in an earlier sleep, which shows it had time
   left (a choice: a sleeper that skips a part, say the inbox-only import, does not make the plan shrink step by step). The
   notes to check again (the second check) are a part of their own, worked last, and out of the total and the threshold: their
-  rest teaches only their own reach, learned like a part's limit, once the sleeper went into the list. If it gave up on the
+  rest teaches only their own reach, learned like a part's limit, once the sleeper went into the list. A note or two left open
+  is a list got through (a tenth of a list of eight is less than one note: in December 2026 single notes left open cut the lists
+  from 17 to 8 while the plans had room), and a smaller half left with time to spare is no lesson; left mostly undone, or out of
+  time, the list was too long. If it gave up on the
   list they made long (some of the new notes done, the word not out of time), verify learns the list's length from the
   combined list and the rechecks fill what it leaves; the total and the threshold learn nothing from it. The sleeper may say why a sleep ended
   (`sleep done --out-of-time` or `--no-out-of-time`, the last column of `sleep.tsv`, `time` or `choice`; no column when it said nothing, as in older rows); sb takes its word and guesses nothing against it, except as below. Out of time:
@@ -280,7 +308,7 @@ there: a sleeper that gives up on verify by choice (the replay of 28 November) w
   reason, and the word names it). With time left (a choice): no part comes from a guess to time having run out, a stopped part is no lesson, and the total fails
   only through a part passed over. A word out of time with less done than the last sleep that said so is not believed (the sleeper had time for more) and counts as a choice, so a sleeper who always says out of
   time cannot make the plan shrink step by step to what it does of one part. Without the word the rules above hold. A sleeper
-  that always says choice teaches sb nothing, so its plan stays as long as it was and verify and forgetting wait while the inbox list alone fills its capacity. The notes to check again count as done only once verified.
+  that always says choice teaches sb nothing, so its plan stays as long as it was and verify and forgetting wait while the inbox list alone fills its capacity. The notes to check again count as done once verified or archived; a parked one leaves the size.
 - **When to sleep:** due after seven days when anything waits (work or forget candidates; a vault with nothing waiting does
   not sleep), or when waiting work reaches a full plan and five hours have passed, at most three times a calendar day. A
   full plan is the plan size (`due_size`: one learned size, starting each week at the size the sleeper confirmed, 40 only

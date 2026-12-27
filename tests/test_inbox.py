@@ -89,7 +89,7 @@ def test_resolve_note_drop_wait(tmp_path):
     empty_inbox(v)
     for i in ("aaaaaa", "bbbbbb", "cccccc"):
         put(v, i, 3, "heat", f"line {i}")
-    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "scheme-choice")[0] == 0
+    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "scheme-choice", "--anyway")[0] == 0
     assert sb(v, "inbox", "resolve", "bbbbbb", "--drop")[0] == 0
     assert sb(v, "inbox", "resolve", "cccccc", "--wait")[0] == 0
     done = [ln.split("\t") for ln in (v / ".sb" / "inbox-done.tsv").read_text().splitlines()]
@@ -108,9 +108,9 @@ def test_resolve_failures_write_nothing(tmp_path):
     put(v, "aaaaaa", 3, "heat", "a line")
     code, _, err = sb(v, "inbox", "resolve", "zzzzzz", "--drop")
     assert code == 2 and "no inbox line 'zzzzzz'" in err
-    code, _, err = sb(v, "inbox", "resolve", "aaaaaa", "--note", "no-such-note")
+    code, _, err = sb(v, "inbox", "resolve", "aaaaaa", "--note", "no-such-note", "--anyway")
     assert code == 2 and "no note 'no-such-note' in notes/" in err
-    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "ftcs-cfl-guess")[0] == 2  # archived is not notes/
+    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "ftcs-cfl-guess", "--anyway")[0] == 2  # archived is not notes/
     for args in (("--drop", "--wait"), ()):  # argparse rejects these before the command runs
         with pytest.raises(SystemExit):
             sb(v, "inbox", "resolve", "aaaaaa", *args)

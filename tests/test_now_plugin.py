@@ -5,7 +5,7 @@ script hands the event and the payload to `sb hook` and keeps quiet for `prompt`
 script against the real CLI says and keeps silent as the hooks do; `sb hook` knows `prompt`; RULES.md has a short `## Present`
 section between Write and Reconsolidate with the question that decides push or pull, and the sleep section tells that a line
 `was present until` is an instruction that ran out; the sleeper, the design notes and the README mention the feature; the
-version is 0.4.0 in all four places.
+version is 0.5.0 in all four places.
 """
 import json
 import os
@@ -22,7 +22,7 @@ from now_helpers import NEW_HEADER, START_HEADER, at, cap, init_vault, make_vaul
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN, SRC = ROOT / "plugin", ROOT / "src"
 HOOK = PLUGIN / "scripts" / "sb-hook.sh"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 
 def hooks():

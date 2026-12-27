@@ -520,6 +520,8 @@ def test_hook_in_a_sleep_logs_the_edit_as_sleep_use_and_gives_it_back_at_done(tm
     v = init_vault(tmp_path)
     add_note(v, "planned-one", project="heat", type="concept", title="Planned", cue="planned cue",
              extra={"sources": "[src/planned.py]"})  # what `verified --via` names (F7)
+    (v / "src").mkdir()
+    (v / "src" / "planned.py").write_text("# planned\n", encoding="utf-8")
     assert sb(v, "sleep", "begin")[0] == 0
     assert "planned-one" in sb(v, "sleep", "plan")[1]
     late = add_note(v, "late-note", project="heat", type="concept", title="Late arrival", cue="late cue")  # not in the plan

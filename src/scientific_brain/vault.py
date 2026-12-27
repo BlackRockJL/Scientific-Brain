@@ -41,7 +41,7 @@ DEFAULTS = {"projects": [], "folder_map": {}, "source_roots": [], "bibtex": [],
 LIMITS = {"title_words": 16, "body_words": 600, "links": 8, "min_coverage": 0.5}
 LIFECYCLE = {"inbox_wait_days": 30, "new_per_day": 3, "condense_coverage": 0.6, "max_promotion_rate": 0.25, "dream_pairs": 5}
 # Logs under .sb/ by (column of the date, leading fields that must be filled); a row failing this is junk and no row.
-ROWFORM = {"usage.tsv": (0, 4), "vetoes.tsv": (0, 2), "sleep.tsv": (0, 1), "seeds.tsv": (0, 3), "listed.tsv": (0, 2),
+ROWFORM = {"usage.tsv": (0, 4), "vetoes.tsv": (0, 2), "sleep.tsv": (0, 1), "seeds.tsv": (0, 3), "listed.tsv": (0, 2), "again.tsv": (0, 2),
            "condense.tsv": (0, 2), "unrelated.tsv": (0, 3), "unverifiable.tsv": (0, 2), "verified.tsv": (0, 3), "renames.tsv": (2, 3), "inbox-done.tsv": (1, 3),
            "now.tsv": (1, 2)}
 OUTCOME = re.compile(r"(wait|dropped|expired|note:.+)\Z")  # third column of inbox-done.tsv: a row cut off inside it is no booking
@@ -387,9 +387,15 @@ class Vault:
 
     def rows(self, name: str, n: int, tail=False) -> list:
         """Lines of .sb/<name> as lists of exactly n fields (missing ones empty; columns of a later release are cut off,
-        with tail the last field keeps them); no file means no rows. Junk lines (see ROWFORM) are no rows."""
+        with tail the last field keeps them); no file means no rows. Junk lines (see ROWFORM) are no rows. A command asks for the
+        same log many times, so the rows are kept while the file stands as it was read; they are the caller's to read, not to change."""
+        path, key = self.sb_dir / name, (name, n, tail)
         try:
-            lines = (self.sb_dir / name).read_text(encoding="utf-8", errors="replace").split("\n")
+            st = path.stat()
+            mark = st.st_mtime_ns, st.st_size, st.st_ino
+            if (hit := self.__dict__.setdefault("_rows", {}).get(key)) and hit[0] == mark:
+                return list(hit[1])
+            lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
         except OSError:
             return []
         out, form = [], ROWFORM.get(name)
@@ -403,7 +409,8 @@ class Vault:
                     continue
             r = ln.split("\t", n - 1) if tail else f[:n]
             out.append(r + [""] * (n - len(r)) if len(r) < n else r)
-        return out
+        self._rows[key] = mark, out
+        return list(out)
 
     def find(self, slug: str, locs=LOCATIONS):
         """Relative path of the note with this slug (notes first), or None; file names compare in NFC."""

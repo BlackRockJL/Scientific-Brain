@@ -85,14 +85,16 @@ sleep agent. It works in this order:
 2. `sb sleep plan` prints five lists. Work new before cleanup: consolidate, verify,
    condense, forget, notes to check again, dream. Every changed note must pass `sb check`.
    - Consolidate: settle every open inbox line with `sb inbox resolve`. Extend a similar note, or create one
-     only with rank, then `--note <slug>`; otherwise `--drop` or `--wait` (at most {inbox_wait_days} days from capture; a DUE
+     only with rank, then `--note <slug>` (the note must say what the line says; `--anyway` if in
+     other words); otherwise `--drop` or `--wait` (at most {inbox_wait_days} days from capture; a DUE
      line cannot wait again and expires at `sleep done`). Lines captured twice are promoted. A line marked
      "was present until" is an expired instruction: drop it unless it holds lasting knowledge. Lines marked `[present until …]` in `sb inbox` belong to no sleep: settle only the plan's lines.
-   - Verify: check each new, changed or unverified note against its listed sources and neighbours; fix or
+   - Verify: check each listed note's main claim, then numbers, against sources and neighbours; fix or
      archive. `sb sleep verified <slug> ... --via <source|listed neighbour> --quote "<found there>"` marks a
-     checked note, the quote (one per note) a number or phrase of it a readable source or the neighbour holds
-     word for word; only verified notes leave the list. A note no source or neighbour can check: `sb sleep
-     unverifiable <slug> "reason"`.
+     checked note, the quote (one per note) a phrase of two words or more that both hold
+     word for word, for a file also a name or a number of three digits; only verified notes leave the list. A note no source or neighbour can check, new or
+     listed to check again: `sb sleep unverifiable <slug> "reason"`.
+     Fix core notes that the newer notes shown beside them have overtaken.
    - Condense: for each near-duplicate pair merge into one note and archive the other with `--why superseded
      --superseded-by`, or keep both with sharper titles and cues.
    - Forget: archive each candidate with `--why faded`, or keep it with `sb sleep veto <slug> "one sentence"`

@@ -135,6 +135,7 @@ PRIOR, PRIOR_N = 90.0, 20  # initial stability before the log tells, and its wei
 FLOOR, CEIL = 30.0, 365.0  # bounds of the learned initial stability, in days
 OLD_H = {"decision": 180, "derivation": 180}  # horizons of sb <= 0.2.1 that seeds.tsv weights refer to; 90 otherwise
 STRENGTH = {"create": 1.0, "show": 1.0, "edit": 1.0, "recall": RECALL}  # a veto's strength is learned (`veto_strength`)
+SUCCESSOR = "successor"  # usage kind: the note took over from an archived one (`archive --superseded-by`); a full review by any caller
 B0, B_MIN, B_MAX = 40, 10, 200  # sleep budget: start before any sleep is logged, and the bounds of what a log can teach
 GAP_HOURS, WEEK = 5, 7  # a full plan of work makes a sleep due GAP_HOURS after the last one (E2); any sleep is due after WEEK days
 DAY_MAX = 3  # sleeps a calendar day at most (Z5, the user's limit)
@@ -163,13 +164,13 @@ def seed_rest(weight: float, typ: str) -> float:
 
 
 def events(v: Vault, ignore_sync: bool = False, now: date | None = None, veto=None) -> dict:
-    """Current slug -> {day: strength}: the strongest review per day; only caller=work and sync count, except veto.
+    """Current slug -> {day: strength}: the strongest review per day; only caller=work and sync count, except veto and successor.
     A veto counts with its strength in veto ((slug, day) -> q, `veto_strength`), RECALL without one; veto False leaves
     vetoes out. Sync edits (found by the index) yield to a later or same-day seed of the note; ignore_sync drops them."""
     cur, out = renamer(v), {}
     seeded = {s: d for s, (d, _) in seeds(v, now).items()}
     for i, (d, caller, kind, slug) in enumerate(v.rows("usage.tsv", 4)):
-        if kind == "veto" and veto is False or kind != "veto" and (kind not in STRENGTH or caller not in ("work", "sync")):
+        if kind == "veto" and veto is False or kind not in ("veto", SUCCESSOR) and (kind not in STRENGTH or caller not in ("work", "sync")):
             continue
         try:
             day = date.fromisoformat(d)
@@ -179,7 +180,7 @@ def events(v: Vault, ignore_sync: bool = False, now: date | None = None, veto=No
         if caller == "sync" and (ignore_sync or day <= seeded.get(s, date.min)):
             continue
         days = out.setdefault(s, {})
-        days[day] = max(days.get(day, 0.0), (veto or {}).get((s, day), RECALL) if kind == "veto" else STRENGTH[kind])
+        days[day] = max(days.get(day, 0.0), (veto or {}).get((s, day), RECALL) if kind == "veto" else STRENGTH.get(kind, 1.0))
     return out
 
 
@@ -441,6 +442,7 @@ def last_sleep(v: Vault) -> date | None:
 PARTS = ("inbox", "verify", "upkeep")  # parts of a sleep plan, each with its own learned budget; the order a sleep works them and of ties
 PART_COL = {"inbox": 11, "verify": 14, "upkeep": 17}  # sleep.tsv: 0-based column of a part's budget, size, left
 QUEUE_COL = 20  # sleep.tsv: queues after the sleep (inbox, verify, forget) from here on
+SKIPPED = 2  # notes a sleeper may leave open for a reason of their own without the list counting as too long (`got_through`)
 HELD_COL = 23  # sleep.tsv: per part, work that waited when the plan was made and found no room in it (0.3.8)
 HOT_COL = 26  # sleep.tsv: the notes the plan listed to check again, and of them not verified (0.3.9)
 ENDED_COL = 28  # sleep.tsv: the sleeper's word at `sleep done`: "time" (out of time or context), "choice" (stopped or finished), or absent
@@ -506,6 +508,35 @@ def inflow(week: list) -> float:
 def unfinished(size: int, done: int) -> bool:
     """More than a tenth left: the rule of sb 0.3.6, so a note or two skipped for a reason does not count as overload."""
     return (size - done) * 10 > size
+
+
+def got_through(size: int, done: int) -> bool:
+    """The sleeper got through a list of notes to check: a tenth left at most, or a note or two (`SKIPPED`) with more done
+    than left. A tenth of a short list is less than one note, so by `unfinished` alone one note left open for a reason
+    makes a list of eight too long, and the lists shrink although nothing overloads the sleeper."""
+    left = size - done
+    return not unfinished(size, done) or left <= SKIPPED and left < done
+
+
+def too_long(size: int, done: int, ended: bool | None) -> bool:
+    """A list of notes to check was more than the sleeper gets done: it did not get through, and did not say that it stopped
+    with time left (ended False); left mostly undone the list was too long whatever the word."""
+    return not got_through(size, done) and (ended is not False or size - done > done)
+
+
+def check_list(p: dict) -> tuple:
+    """(size, done, too long) of the list of notes to check of row p (a `part_row`): new and changed ones and those to check
+    again, one list to the sleeper. New ones left open count as before, by `unfinished`."""
+    (n, d), (q, h, hd) = p["verify"], bare(p)
+    long = unfinished(*q["verify"]) or too_long(h, hd, p.get("ended")) if h else unfinished(n, d)
+    return n, d, long
+
+
+def longest_list(week: list) -> int | None:
+    """The longest list of notes to check a sleep of the week got through, where another was too long for it; None while none
+    was too long (or nothing was got through): then only the plan bounds the list."""
+    lists = [check_list(p) for p in week if "verify" in p]
+    return max((n for n, _, long in lists if not long), default=0) or None if any(long for *_, long in lists) else None
 
 
 def learn_limit(obs, lim=None, floor: int = 1, whole: bool = False):
@@ -588,7 +619,7 @@ def observations(rows: list) -> tuple:
     and of each part, for `learn_limit`; held: the items that waited beyond the plan (rows before 0.3.8 log none: half a
     plan is assumed). The notes to check again (`bare`) are a part of their own, 'recheck', worked last, and out of the total:
     their rest teaches only their reach, once the sleeper went into the list, not the total, the threshold or the new notes'
-    limit. Unless the sleeper gave up on the list the rechecks made long (`spared`): then verify, which the sleeper reads
+    limit; a note or two left open, or a smaller half left by choice, teaches nothing (`too_long`). Unless the sleeper gave up on the list the rechecks made long (`spared`): then verify, which the sleeper reads
     with them in one list, learns the list's length. A sleep works the parts in the order of PARTS (inbox, verify, upkeep).
     A part left unfinished was passed over when a later part with work got something done: the sleeper went past the list,
     so it fails when it is left mostly undone (more left than done, something done of it). When no later part with work got
@@ -638,7 +669,8 @@ def observations(rows: list) -> tuple:
                 parts[k].append((day, size, done, k in worst or spared and k == "verify" and size - done > done > 0,
                                  max(size // 2, 1) if held is None else held[k]))  # held: work waiting beyond the plan (rows before 0.3.8: half a plan)
         if h and not spared:  # the notes to check again are a part of their own, worked last: their rest teaches their own reach
-            parts["recheck"].append((day, h, hd, unfinished(h, hd) and (hd > 0 or p["verify"][1] > 0), max(h // 2, 1)))
+            parts["recheck"].append((day, h, h if got_through(h, hd) else hd,
+                                     too_long(h, hd, ended) and (hd > 0 or p["verify"][1] > 0), max(h // 2, 1)))
         whole = all(k in p for k in PARTS)
         if n > 0:
             new = ran_out | set(worst)  # cleanup left over is no overload once the sleeper reached it (F4)

@@ -23,7 +23,7 @@ from test_alltag import table
 
 from scientific_brain.vault import Vault
 
-SRC = "src/ftcs.py"  # the source every note of the simulation names
+SRC = "src/ftcs.py"  # the source every note of these tests names
 SESS = ["09:00", "14:00", "21:00"]
 
 
@@ -32,7 +32,14 @@ SESS = ["09:00", "14:00", "21:00"]
 def make(root, slug, words, typ="finding", day="2026-11-01"):
     """A note whose title, cue and gist are made of `words` (a neighbour shares them; a foreign note has others)."""
     w = words.split()
-    return sim.write_note(root, slug, "heat", typ, " ".join(w[:4]) + f" t{slug}", " ".join(w[4:7]), " ".join(w[7:]) + ".", day)
+    return sim.write_note(root, slug, "heat", typ, " ".join(w[:4]) + f" t{slug}", " ".join(w[4:7]), " ".join(w[7:]) + ".", day,
+                          extra={"sources": f"[{SRC}]"})
+
+
+def source(root, *lines):
+    """The file the notes name, with these lines."""
+    (root / "src").mkdir(exist_ok=True)
+    (root / SRC).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 HEAT = "heat flux boundary layer wall temperature profile measured against reference solution under refinement"
@@ -78,7 +85,8 @@ def test_during_a_sleep_a_note_is_not_checked_against_one_that_is_neither_source
     assert code != 0, f"a-note was marked as checked against f-note (a note about the mesh): {out}"
     assert not verified_on(root, "a-note"), "a-note carries a check although sb refused it"
     assert sim.sb(root, "sleep", "verified", "a-note", "--via", "n-note", "--quote", "boundary layer")[0] == 0, "the neighbour of the plan is refused"
-    assert sim.sb(root, "sleep", "verified", "a-two", "--via", SRC)[0] == 0, "an entry of the sources is refused"
+    source(root, "heat flux")
+    assert sim.sb(root, "sleep", "verified", "a-two", "--via", SRC, "--quote", "heat flux")[0] == 0, "an entry of the sources is refused"
     assert verified_on(root, "a-note") and verified_on(root, "a-two")
 
 
@@ -142,13 +150,15 @@ def test_a_neighbour_is_a_check_only_with_a_phrase_both_notes_hold(tmp_path, mon
     assert verified_on(root, "a-note") == "2026-11-08"
 
 
-def test_a_source_sb_cannot_read_is_named_as_before(tmp_path, monkeypatch):
-    """A source that is not a local text file (here src/ftcs.py is not there) stays a name: no quote is needed."""
+def test_a_source_file_that_is_gone_checks_nothing(tmp_path, monkeypatch):
+    """Here src/ftcs.py is not there: until December 2026 its name alone, or with any quote, marked the note as checked."""
     root = checked_vault(tmp_path, monkeypatch)
     sim.run(root, "sleep", "begin")
     sim.run(root, "sleep", "plan")
-    assert sim.sb(root, "sleep", "verified", "a-two", "--via", SRC)[0] == 0
-    assert verified_on(root, "a-two") == "2026-11-08"
+    for q in ([], ["--quote", "heat flux"]):
+        code, _, err = sim.sb(root, "sleep", "verified", "a-two", "--via", SRC, *q)
+        assert code == 2 and "is no file" in err, err
+    assert verified_on(root, "a-two") != "2026-11-08"
 
 
 def source_prep(life):
@@ -164,6 +174,7 @@ def test_a_sleeper_that_names_the_source_without_looking_leaves_the_notes_unchec
     """45 new notes, each naming a source file sb can read, a sleep is due on day 0: a sleeper that quotes what it found checks
     a plan's worth of them (at least 40); one that names the source and shows nothing checks none of them, and sb refuses each."""
     monkeypatch.setenv("SB_TODAY", "2026-11-01T12:00")
+    monkeypatch.setattr(sim, "default_sources", lambda v: f"[{SRC}]")  # the file `source_prep` writes
     life = sim.make_life(tmp_path, notes=6, unchecked=45, sessions=SESS)
     source_prep(life)
     life.live(3, lambda d, day: {}, Sleeper("careless" if careless else "diligent", quotes="none" if careless else "found"))
@@ -208,7 +219,8 @@ def test_a_check_fades_with_the_note_and_the_note_comes_back_to_a_plan_in_quiet_
     p.write_text(p.read_text(encoding="utf-8") + "\nRemeasured on 2026-11-01.\n", encoding="utf-8")
     sim.run(root, "sleep", "begin")
     assert "x-note" in listed_for_check(sim.run(root, "sleep", "plan")), "x-note is not listed for its first check: the scenario is void"
-    sim.run(root, "sleep", "verified", "x-note", "--via", SRC)
+    source(root, "alpha0q beta0q")
+    sim.run(root, "sleep", "verified", "x-note", "--via", SRC, "--quote", "alpha0q beta0q")
     sim.run(root, "sleep", "done", "the first check")
     assert verified_on(root, "x-note") == day0.isoformat()
     plans = {}
@@ -275,7 +287,7 @@ def test_a_sleeper_who_names_any_note_ends_with_checks_against_sources_only(worl
     r = world["via"]
     tried = sum(x["foreign_accepted"] + x["foreign_refused"] for x in r.recs if not x["abandoned"])
     assert tried >= 3, f"the sleeper tried a foreign note only {tried} times, the scenario is void\n{table(r)}"
-    bad = [(s, via) for s, via in r.extra["rows"] if via != SRC]
+    bad = [(s, via) for s, via in r.extra["rows"] if via != "ftcs run of 2026"]  # the source of every simulated note
     accepted = sum(x["foreign_accepted"] for x in r.recs if not x["abandoned"])
     assert not bad, f"{len(bad)} of {len(r.extra['rows'])} checks name a note that is neither source nor neighbour, e.g. {bad[:3]}; sb took {accepted} notes on such a name\n{table(r)}"
 

@@ -246,7 +246,7 @@ def cmd_inbox(a):
         from . import sleep
         if sleep.running(v, day) and a.id in (pres := now.present_ids(v)):  # a plan never holds a present line
             raise SbError(f"inbox line {a.id} is present until {now.fmt(pres[a.id])}; it belongs to no sleep")
-        inbox.resolve(v, a.id, outcome, day)  # a booking other than wait closes the line, which ends its presence
+        inbox.resolve(v, a.id, outcome, day, a.anyway)  # a booking other than wait closes the line, which ends its presence
         print(f"{a.id}: {outcome}")
         return
     if a.expired:
@@ -266,9 +266,14 @@ def cmd_inbox(a):
 
 
 def cmd_archive(a):
+    from . import sleep
     v, idx = _vault_index()
+    if a.why == "faded" and (old := sleep.succeeds_now(v, a.slug)):
+        raise SbError(f"{a.slug} became the successor of {old} in this sleep, so it is needed; keep it")
     dst, inc, fixed = archive_note(v, a.slug, a.why, a.reason, a.superseded_by, a.fix_links, usage.today(), idx)
     usage.log(v, "archive", a.slug)
+    for s in dict.fromkeys(a.superseded_by):  # it answers for the archived note now: a full rest before it can fade
+        usage.log(v, usage.SUCCESSOR, s)
     print(f"archived {a.slug} ({a.why}) -> {dst}")
     print(f"incoming links from: {', '.join(inc)}" if inc else "no incoming links")
     if inc:
@@ -328,6 +333,9 @@ def cmd_stats(a):
     due_at = usage.due_size(v, day)  # inbox lines and notes to check; forget candidates make no sleep due
     print(f"waiting for a sleep: {sum(work.values())} (" + ", ".join(f"{k} {x}" for k, x in work.items())
           + f"), a sleep is due at {due_at}")
+    if (old := sleep.old_state(v, day, sc))["faded"] + old["never"]:  # no part of the work above: it fills the room a plan has left
+        print(f"old checks: {old['faded'] + old['never']} notes to check again ({old['faded']} checked too long ago, {old['never']} never "
+              f"checked), {old['done']} settled in the last {usage.WEEK} days, {old['coming']} more in the next {usage.WEEK}")
     last = usage.last_sleep(v)
     print("last sleep: " + (f"{last} ({(day - last).days} days ago)" if last else "never"))
     if sleep.stale(v, day):
@@ -580,6 +588,7 @@ def main(argv=None) -> int:
     g.add_argument("--note", metavar="SLUG", help="promoted to this existing note")
     g.add_argument("--drop", action="store_true")
     g.add_argument("--wait", action="store_true")
+    sp.add_argument("--anyway", action="store_true", help="book it although the note does not seem to say what the line says")
     sp = cmd("archive", cmd_archive, "move a note to the archive")
     sp.add_argument("slug")
     sp.add_argument("--why", required=True, choices=WHYS, help="faded: unused; superseded: replaced; wrong: found false")
@@ -602,7 +611,7 @@ def main(argv=None) -> int:
     q = sp.add_parser("verified", help="mark notes as checked against a source or a neighbour note")
     q.add_argument("slugs", nargs="+")
     q.add_argument("--via", help="the entry of sources: or the neighbour note the notes were checked against (required)")
-    q.add_argument("--quote", action="append", help="a number or phrase the note states and --via holds, word for word; one per note, "
+    q.add_argument("--quote", action="append", help="what the note states and --via holds, word for word: a phrase of two words or more, for a file also a number or code name; one per note, "
                    "in the order of the notes (needed where sb can read what --via names)")
     q = sp.add_parser("unverifiable", help="park a note no source or neighbour can check; it returns when changed or after a rest")
     q.add_argument("slug")
@@ -629,6 +638,13 @@ def main(argv=None) -> int:
         if (name := " ".join(argv[:n])) in TEXT_COMMANDS:
             argv = argv[:n] + terms_behind_dashes(argv[n:], **TEXT_COMMANDS[name])
             break
+    if argv[:2] == ["sleep", "verified"]:  # a quote may begin with a minus: joined to its option, argparse takes it for no option
+        rest, argv = argv[2:], argv[:2]
+        while rest:
+            x = rest.pop(0)
+            if x == "--quote" and rest and rest[0].startswith("-") and rest[0].split("=")[0] not in ("--via", "--quote", "-h", "--help"):
+                x = f"--quote={rest.pop(0)}"
+            argv.append(x)
     a = p.parse_args(argv)
     try:
         if os.environ.get("SB_TODAY") and not DAY.fullmatch(os.environ["SB_TODAY"]):

@@ -172,7 +172,7 @@ def fts5_available() -> bool:
 class Index:
     def __init__(self, v: Vault):
         self.v = v
-        self.healed = False
+        self.healed, self.texts = False, {}  # texts: rowid -> searched text (`_found`)
         v.sb_dir.mkdir(exist_ok=True)
         self.skip = self._skip_sections()
         self._open()
@@ -270,6 +270,7 @@ class Index:
         return built
 
     def _drop(self, path):
+        self.texts.clear()
         row = self.db.execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
         if row:
             self.db.execute("DELETE FROM fts WHERE rowid=?", row)
@@ -322,6 +323,7 @@ class Index:
     def _put_inbox(self):
         """Replace the inbox rows (negative rowids, slug inbox:<id>) by the open lines (location inbox) and the expired ones."""
         stamp = self._stamp()
+        self.texts.clear()
         self.db.execute("DELETE FROM fts WHERE rowid < 0")
         self.db.execute("DELETE FROM short WHERE rid < 0")
         rows = [(r, "inbox") for r in inbox.open_lines(self.v)] + [(r, "expired") for r in inbox.expired(self.v)]
@@ -447,11 +449,13 @@ class Index:
 
     def _found(self, rowid, needles, need) -> bool:
         """At least `need` of the needles (terms as quoted for FTS5) occur in the searched columns of one row: a phrase of
-        trigrams matches where the folded text holds the term as a substring."""
-        row = self.db.execute("SELECT slug, title, gist, cue, body FROM fts WHERE rowid=?", (rowid,)).fetchone()
-        if row is None:  # dropped by another process since the ranking
-            return False
-        text = "\n".join(row).lower()  # NFKD in `fold` can leave capitals (A^T), which the tokenizer reads as lower case
+        trigrams matches where the folded text holds the term as a substring. A plan asks a hundred questions of the same rows,
+        so a row's text is read once until this process writes to the index."""
+        if (text := self.texts.get(rowid)) is None:
+            row = self.db.execute("SELECT slug, title, gist, cue, body FROM fts WHERE rowid=?", (rowid,)).fetchone()
+            if row is None:  # dropped by another process since the ranking
+                return False
+            text = self.texts[rowid] = "\n".join(row).lower()  # NFKD in `fold` can leave capitals (A^T), which the tokenizer reads as lower case
         hit, left = 0, len(needles)  # no needle holds a line break, so none matches across two columns
         for x in needles:
             left -= 1

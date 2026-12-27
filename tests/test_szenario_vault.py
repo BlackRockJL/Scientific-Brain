@@ -250,6 +250,7 @@ def lived_src(tmp_path_factory):
         d = (DAY - timedelta(days=3)).isoformat()
         write_log(v, "seeds.tsv", f"{d}\tlived-07\t0.8", f"{d}\tlived-08\t1.1")
         write_log(v, "listed.tsv", f"{d}\tlived-03\t1", f"{d}\tlived-04\t1")
+        write_log(v, "again.tsv", f"{d}\tlived-06\t1", f"{d}\tlived-10\t1")
         write_log(v, "condense.tsv", f"{d}\tlived-09\t1")
         write_log(v, "unverifiable.tsv", f"{d}\tlived-03\tno sources\t1\t" + "0" * 40)
         for i in (2, 9):  # two notes edited after the baseline: unchecked work
@@ -261,7 +262,7 @@ def lived_src(tmp_path_factory):
     return v
 
 
-LOGS = ["inbox.tsv", "inbox-done.tsv", "usage.tsv", "vetoes.tsv", "unrelated.tsv", "unverifiable.tsv", "listed.tsv", "condense.tsv",
+LOGS = ["inbox.tsv", "inbox-done.tsv", "usage.tsv", "vetoes.tsv", "unrelated.tsv", "unverifiable.tsv", "listed.tsv", "again.tsv", "condense.tsv",
         "renames.tsv", "seeds.tsv", "snapshot.tsv", "sleep.tsv"]
 JUNK = [b"garbage", b"", b"\t\t\t", b"x\ty", b"2026-13-45\tbad\tbad", b"\xff\xfe\t\xc3\x28\t\x00", b"9" * 5000]
 

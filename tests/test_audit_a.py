@@ -327,7 +327,7 @@ def test_an_expired_line_can_still_be_resolved(tmp_path):
     sb(v, "inbox", "resolve", "cccccc", "--drop")  # the sleeper went past both due lines (F8)
     assert "2 expired" in sb(v, "sleep", "done", "x")[1]
     assert "aaaaaa" not in sb(v, "inbox")[1]
-    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "a-note")[0] == 0
+    assert sb(v, "inbox", "resolve", "aaaaaa", "--note", "a-note", "--anyway")[0] == 0
     assert sb(v, "inbox", "resolve", "bbbbbb", "--drop")[0] == 0
     assert inbox.done(Vault(v))["aaaaaa"][1] == "note:a-note" and "bbbbbb" not in sb(v, "inbox", "--expired")[1]
     code, _, err = sb(v, "inbox", "resolve", "aaaaaa", "--drop")  # settled now

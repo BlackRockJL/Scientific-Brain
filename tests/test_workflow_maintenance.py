@@ -76,7 +76,7 @@ def test_reconsolidate_chain_wrong_note_returns_through_verify(tmp_path, at):
     add_note(v, "cfl-limit", title="FTCS stability limit", cue="choosing dt for the explicit heat scheme",
              gist="Gist: FTCS diverges above r = 0.52.")
     add_note(v, "scheme-choice", type="decision", title="Scheme choice", cue="which time stepping to use",
-             gist="Gist: Crank-Nicolson was chosen for stiff runs.")
+             gist="Gist: Crank-Nicolson was chosen for stiff runs, not the explicit heat scheme.")
     add_note(v, "old-grid", type="concept", title="Coarse grid convention", cue="meaning of the coarse grid label",
              gist="Gist: the coarse grid has 32 cells per side.")
     add_note(v, "bystander", type="concept", title="Bystander note", cue="unrelated bookkeeping", gist="Gist: nothing to see.")
@@ -207,7 +207,7 @@ def test_real_form_of_sb_toml_routes_captures_sources_and_search(tmp_path, at, m
     assert len(tsv(v, "inbox.tsv")) == len(here) + 1
 
     # sources resolve below source_roots = [..], i.e. in the workspace; BibTeX is read from the vault folder
-    (ws / "src-tree/solver/run.py").write_text("print('r')\n", encoding="utf-8")
+    (ws / "src-tree/solver/run.py").write_text("print('r')  # the run script lives here\n", encoding="utf-8")
     add_note(v, "run-note", project="solver", extra={"sources": "[src-tree/solver/run.py]"}, title="Run note", cue="where the run script lives")
     add_note(v, "ghost-source", project="solver", extra={"sources": "[src-tree/solver/missing.py]"}, title="Ghost source",
              cue="a source that is gone")
@@ -259,7 +259,7 @@ def life(tmp_path, at):
     add_note(v, "ftcs-limit", title="FTCS stability limit", cue="choosing dt for the explicit heat scheme",
              gist="Gist: FTCS diverges above r = 0.5; see [[cell-grid]].", body="\n## Links\n- [[scheme-choice]] why the scheme was dropped\n")
     add_note(v, "scheme-choice", type="decision", title="Scheme choice", cue="which time stepping to use",
-             gist="Gist: Crank-Nicolson for stiff runs.")
+             gist="Gist: Crank-Nicolson for stiff runs, not the explicit heat scheme.")
     add_note(v, "heat-source", type="source", title="Morton Mayers assessment", cue="textbook on explicit schemes",
              gist="Gist: the textbook states the stability limit without proof.", extra={"ref": "10.1000/xyz123"})
     add_note(v, "cell-grid", project="mesh", type="concept", title="Coarse grid convention", cue="meaning of the coarse grid label",
@@ -279,7 +279,7 @@ def life(tmp_path, at):
     ok(v, "capture", "dt = 0.1 is stable at r = 0.4", "-s", "runs/sweep.csv", "-p", "heat")
     ok(v, "capture", "remesh doubles the cell count again", "-p", "mesh")
     add_note(v, "gamma", project="mesh", type="concept", title="Gamma bookkeeping", cue="what gamma counts here",
-             gist="Gist: gamma counts boundary cells.")
+             gist="Gist: gamma counts boundary cells of the coarse grid.")
     p = v / "notes/heat/scheme-choice.md"
     p.write_text(p.read_text(encoding="utf-8") + "\nOne more sentence.\n", encoding="utf-8")
     at("2026-11-03")
@@ -294,7 +294,7 @@ def life(tmp_path, at):
     at("2026-11-04")
     p = v / "notes/mesh/cell-grid.md"
     p.write_text(p.read_text(encoding="utf-8") + "\nThe fine grid has 64.\n", encoding="utf-8")
-    add_note(v, "late-note", project="mesh", type="concept", title="Late note", cue="added after the sleep", gist="Gist: a late one.")
+    add_note(v, "late-note", project="mesh", type="concept", title="Late note", cue="added after the sleep", gist="Gist: a late one on the scheme choice.")
     at("2026-11-12")
     ok(v, "stats")  # flush the index sync before the logs are copied
     return v
@@ -645,19 +645,19 @@ def test_inbox_lines_are_closed_one_by_one_and_expire_only_when_due_and_shown(tm
     ok(v, "sleep", "begin")
     shown = plan_lines(ok(v, "sleep", "plan"))
     assert shown == {i: (3, False) for i in ids.values()}
-    assert ok(v, "inbox", "resolve", ids["amber"], "--note", "n-amber").strip() == f"{ids['amber']}: note:n-amber"
+    assert ok(v, "inbox", "resolve", ids["amber"], "--note", "n-amber", "--anyway").strip() == f"{ids['amber']}: note:n-amber"
     assert ok(v, "inbox", "resolve", ids["basalt"], "--drop").strip() == f"{ids['basalt']}: dropped"
     ok(v, "inbox", "resolve", ids["cobalt"], "--wait")
     assert len(tsv(v, "inbox-done.tsv")) == 3
     for args, msg in ((("nosuchid", "--drop"), "no inbox line 'nosuchid'"),
                       ((ids["amber"], "--drop"), "already settled (note:n-amber)"),
-                      ((ids["dolomite"], "--note", "no-such-note"), "no note 'no-such-note' in notes/"),
-                      ((ids["dolomite"], "--note", " "), "--note needs the slug")):
+                      ((ids["dolomite"], "--note", "no-such-note", "--anyway"), "no note 'no-such-note' in notes/"),
+                      ((ids["dolomite"], "--note", " ", "--anyway"), "--note needs the slug")):
         code, out, err = sb(v, "inbox", "resolve", *args)
         assert code == 2 and msg in err, (args, err)
         assert len(tsv(v, "inbox-done.tsv")) == 3  # a refused booking writes nothing
     with pytest.raises(SystemExit) as e:  # two outcomes at once are refused by the parser
-        sb(v, "inbox", "resolve", ids["dolomite"], "--note", "n-amber", "--drop")
+        sb(v, "inbox", "resolve", ids["dolomite"], "--note", "n-amber", "--anyway", "--drop")
     assert e.value.code == 2 and len(tsv(v, "inbox-done.tsv")) == 3
     assert [ln.split("  ")[0] for ln in ok(v, "inbox").splitlines()] == [ids["cobalt"], ids["dolomite"], ids["emerald"]]
     assert ok(v, "inbox", "--due") == "(no open inbox lines)\n"
@@ -677,7 +677,7 @@ def test_inbox_lines_are_closed_one_by_one_and_expire_only_when_due_and_shown(tm
     assert shown == {ids["cobalt"]: (32, True), ids["dolomite"]: (32, True), ids["emerald"]: (32, True), ids["feldspar"]: (13, False)}
     rows = len(tsv(v, "inbox-done.tsv"))
     assert "is due" in fails(v, "inbox", "resolve", ids["cobalt"], "--wait") and len(tsv(v, "inbox-done.tsv")) == rows  # a DUE line cannot wait
-    ok(v, "inbox", "resolve", ids["cobalt"], "--note", "n-cobalt")  # but can still be promoted (or dropped)
+    ok(v, "inbox", "resolve", ids["cobalt"], "--note", "n-cobalt", "--anyway")  # but can still be promoted (or dropped)
     ok(v, "inbox", "resolve", ids["feldspar"], "--wait")  # the young one may wait
     out = ok(v, "sleep", "done", "second inbox sleep")
     assert "slept 2026-12-03: 1 inbox lines settled (1 promoted), 2 expired" in out
@@ -694,13 +694,13 @@ def test_inbox_lines_are_closed_one_by_one_and_expire_only_when_due_and_shown(tm
 
     # an expired line is not gone: it can be promoted or dropped afterwards, never put on wait (it is due)
     at("2026-12-04")
-    ok(v, "inbox", "resolve", ids["dolomite"], "--note", "n-dolomite")
+    ok(v, "inbox", "resolve", ids["dolomite"], "--note", "n-dolomite", "--anyway")
     assert "promotion rate: 75% (3 of 4 settled), 1 expired" in ok(v, "stats")
     assert "is due" in fails(v, "inbox", "resolve", ids["emerald"], "--wait")
     ok(v, "inbox", "resolve", ids["emerald"], "--drop")
     assert "promotion rate: 60% (3 of 5 settled)" in ok(v, "stats") and ", 0 expired" not in ok(v, "stats")
     assert ok(v, "inbox", "--expired") == "(no expired inbox lines)\n"
-    assert "is already settled" in fails(v, "inbox", "resolve", ids["emerald"], "--note", "n-dolomite")
+    assert "is already settled" in fails(v, "inbox", "resolve", ids["emerald"], "--note", "n-dolomite", "--anyway")
 
     # day 49: a line waits at most 30 days from its capture, not from its wait
     at("2026-12-20")
@@ -742,7 +742,7 @@ def test_promotion_warning_follows_real_captures_and_settlements(tmp_path, at):
         for i, (w, id) in enumerate(zip(batch, ids)):
             if i < promote:
                 add_note(v, f"n-{w}", title=f"{w} note", cue=f"when {w} matters", gist=f"Gist: {w}.")
-                ok(v, "inbox", "resolve", id, "--note", f"n-{w}")
+                ok(v, "inbox", "resolve", id, "--note", f"n-{w}", "--anyway")
             else:
                 ok(v, "inbox", "resolve", id, "--drop")
         return ok(v, "sleep", "done", f"batch of {len(batch)}")
@@ -762,7 +762,7 @@ def test_promotion_warning_follows_real_captures_and_settlements(tmp_path, at):
 def test_a_note_parked_as_unverifiable_and_restored_from_wrong_is_not_parked_any_more(tmp_path, at):
     v = init_vault(tmp_path)
     at(D0)
-    add_note(v, "gamma", title="Gamma bookkeeping", cue="what gamma counts here", gist="Gist: gamma counts boundary cells.")
+    add_note(v, "gamma", title="Gamma bookkeeping", cue="what gamma counts here", gist="Gist: gamma counts boundary cells of the coarse grid.")
     ok(v, "sleep", "begin")
     assert "gamma" in verify_slugs(ok(v, "sleep", "plan"))[0]
     ok(v, "sleep", "unverifiable", "gamma", "nothing states what gamma counts")

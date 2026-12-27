@@ -161,6 +161,10 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
     if len(cands) > budget and decided < len(cands):
         warnings.append(f"{len(cands)} forget candidates wait, but the sleeps of the last {RECENT} days decided only {decided}; "
                         f"sleep more often (the plan grows when sleeps finish it)")
+    old = sleep.old_state(v, day, list(sc.values()))
+    if not project and old["faded"] and old["done"] <= old["coming"]:
+        warnings.append(f"{old['faded']} notes were checked too long ago and the stock does not shrink: the sleeps of the last {usage.WEEK} "
+                        f"days settled {old['done']}, {old['coming']} more come up in the next {usage.WEEK}")
     for k, was, now, b in usage.queue_growth(v, day) if not project else []:
         warnings.append(f"the {k} queue grew from {was} to {now} in the last {usage.WEEK} days and is longer than the "
                         f"{b} items the last sleep got done of it; sleep more often or check why that part is left undone")
@@ -188,7 +192,7 @@ def collect(v: Vault, day: date, project: str | None = None, since: date | None 
             "verify_parked": sum(not sleep.checked(n, snap) and s in rest for s, n in sel.items()),
             "questions": len(questions), "oldest_question": questions[0] if questions else None,
             "inbox_open": len(op), "inbox_due": due, "promotion": (prom, settled), "mismatch": prefix_mismatches(sel),
-            "weeks": dict(sorted(weeks.items())), "last_sleep": usage.last_sleep(v), "warnings": warnings}
+            "weeks": dict(sorted(weeks.items())), "last_sleep": usage.last_sleep(v), "old": old, "warnings": warnings}
 
 
 def _table(head, rows) -> list:
@@ -261,6 +265,8 @@ def report(inv: dict, image: str | None = None) -> str:
     prom, settled = inv["promotion"]
     out += ["", "## Upkeep", "",
             f"- verify: {inv['verify_waiting']} wait for a sleep" + (f", {inv['verify_parked']} parked as unverifiable" if inv["verify_parked"] else ""),
+            *([] if inv["project"] else [f"- to check again: {inv['old']['faded']} checked too long ago, {inv['old']['never']} never checked; {inv['old']['done']} settled in "
+            f"the last {usage.WEEK} days, {inv['old']['coming']} more come up in the next {usage.WEEK}"]),
             f"- never verified by a sleep: {inv['unverified']}"
             + (f", of these {inv['baseline_only']} accepted unchanged by `sb baseline`" if inv["baseline_only"] else ""),
             f"- open questions: {inv['questions']}" + (f", oldest from {inv['oldest_question']}" if inv["oldest_question"] else ""),

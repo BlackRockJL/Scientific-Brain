@@ -980,9 +980,9 @@ def test_upkeep_that_is_not_learned_shares_the_pool_by_its_queue(tmp_path):
 # ---- 19. verify (b) only gets what is left under the total --------------------------------------------------------
 
 def test_verify_b_takes_the_notes_to_check_again_while_the_total_has_room(tmp_path):
-    root = world(tmp_path, inbox=3, verify=2, active=12)
+    root = world(tmp_path, inbox=3, verify=2, active=8)
     out = plan(root)
-    assert header(out)[:2] == (17, 40) and len(listed_hot(out)) == 12 and sizes(out) == {"inbox": 3, "verify": 2, "upkeep": 0}
+    assert header(out)[:2] == (13, 40) and len(listed_hot(out)) == 8 and sizes(out) == {"inbox": 3, "verify": 2, "upkeep": 0}
 
 
 def test_verify_b_gets_only_the_room_under_the_total(tmp_path, monkeypatch):
@@ -1008,19 +1008,19 @@ def test_verify_b_stops_at_the_longest_verify_list_a_sleep_finished(tmp_path):
 
 
 def test_the_most_active_notes_are_done_only_once_verified(tmp_path):
-    root = world(tmp_path, inbox=3, verify=2, active=12)
+    root = world(tmp_path, inbox=3, verify=2, active=8)
     sb(root, "sleep", "begin")
     out = plan(root)
-    assert len(listed_hot(out)) == 12
+    assert len(listed_hot(out)) == 8
     for i in listed_lines(out):
         sb(root, "inbox", "resolve", i, "--drop")
     for s in listed_verify(out):
         assert sb(root, "sleep", "verified", s, *vargs(root, s))[0] == 0
-    sb(root, "sleep", "done", "settled all but the twelve to check again")
+    sb(root, "sleep", "done", "settled all but the eight to check again")
     r = last_row(root)
-    assert r[8:11] == ["17", "12", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["12", "12"]  # left until verified (fixA review 5)
+    assert r[8:11] == ["13", "8", "0"] and r[14:17] == ["40", "2", "0"] and r[26:28] == ["8", "8"]  # left until verified (fixA review 5)
     p = usage.week_parts(Vault(root))[-1]
-    assert p["verify"] == (14, 2) and usage.total(r) == (5, 0)  # not done; the total learned from the other work, as before
+    assert p["verify"] == (10, 2) and usage.total(r) == (5, 0)  # not done; the total learned from the other work, as before
 
 
 def test_the_header_shows_the_room_and_marks_the_shared_parts(tmp_path):
@@ -1207,7 +1207,7 @@ def test_a_due_line_that_expires_in_the_sleep_is_left_not_booked(tmp_path):
 
 def test_a_line_settled_into_a_note_counts_as_booked(tmp_path):
     root = world(tmp_path, inbox=2, verify=1)
-    session(root, ["inbox", "resolve", "000000", "--note", "v00"], ["inbox", "resolve", "000001", "--drop"])
+    session(root, ["inbox", "resolve", "000000", "--note", "v00", "--anyway"], ["inbox", "resolve", "000001", "--drop"])
     assert lone(root)["inbox"][1:] == ["2", "0"]
 
 

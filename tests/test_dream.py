@@ -125,9 +125,13 @@ def test_title_overlap_that_looks_like_a_duplicate_stays_with_condense(tmp_path)
     assert not any("one-a" in p for p in pairs)
 
 
-def test_a_note_at_the_link_limit_is_left_out(tmp_path):
+def test_a_pair_of_two_notes_at_the_link_limit_is_left_out(tmp_path):
+    """A full note still meets one with room (the link goes there); two full ones cannot be linked."""
     v = vault(tmp_path)
-    pair(v, 0, "full-a", "full-b", body="\n## Links\n" + "".join(f"- [[x{i}]] - why\n" for i in range(8)))
+    links = "\n## Links\n" + "".join(f"- [[x{i}]] - why\n" for i in range(8))
+    pair(v, 0, "full-a", "full-b", body=links)
+    q = v / "notes" / "pb" / "full-b.md"
+    q.write_text(q.read_text() + links)
     pair(v, 1, "two-a", "two-b")
     fill(v)
     pairs, _ = dream(v)

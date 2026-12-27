@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 from bisect import bisect_right
 from collections import Counter
 from datetime import date, datetime, timedelta
-from itertools import chain, permutations
+from itertools import chain, permutations, zip_longest
 from pathlib import Path
 
 from . import inbox, now, usage
-from .index import Index, fold, prepare
+from .index import STOP, Index, fold, prepare
 from .links import cr, fm_end
 from .now import present_ids  # `now` is a local name in some functions here
 from .vault import WIKI, SbError, Vault, clean, read_raw, write_atomic
@@ -20,10 +21,13 @@ SLEEPING, SNAP = "sleeping", "snapshot.tsv"  # .sb/ files: running sleep (start 
 DIGEST = "2"  # snapshot rows of this version hash a note without its ## Links section and with masked link targets
 UNRELATED = "unrelated.tsv"  # .sb/ file: date, slug, slug, reason, renames so far of every pair judged unrelated
 UNVERIFIABLE = "unverifiable.tsv"  # .sb/ file: date, slug, reason, renames so far, digest of every note parked as unverifiable
-VERIFIED = "verified.tsv"  # .sb/ file: date, slug, the source or neighbour it was checked against, renames so far
+VERIFIED = "verified.tsv"  # .sb/ file: date, slug, the source or neighbour it was checked against, renames so far, the quote found there
+# ("unchecked: " in front of one sb could not look up)
+AGAIN = "again.tsv"  # .sb/ file: date, slug, renames so far of every note a finished sleep was to check again, or shown as core note, and left
 LISTED = "listed.tsv"  # .sb/ file: date, slug, renames so far of every unchecked note a sleep plan listed under verify
 FORGETTING = "forgetting.tsv"  # .sb/ file: date, slug, renames so far of the forget candidates the last live plan listed (FB 2)
 CUT = "condense.tsv"  # .sb/ file: date, slug, renames so far of the notes of near-duplicate pairs the last live plan cut or did not reach
+CORE, NEAREST = 5, 15  # core notes a plan offers beside newer ones (`overtaken`), and the nearest notes of a new one looked at for them
 SEEDS, FAR_POOL = 20, 50  # dream: notes that seed the near pairs; most active concepts and derivations for the far pair
 MIN_PROMOTION = 10  # the promotion warning needs at least this many settled lines, recent and before, to mean anything
 SEED_MIN = 30  # `baseline --seed`: days before the first seeded note can fade
@@ -198,6 +202,9 @@ def claimed(v: Vault, start: date) -> dict:
         kind, _, x = item.partition(":")
         if kind in ("forget", "condense", "verify"):  # verify archives what is wrong beyond repair
             upkeep.update(fol(s, n) if n is not None else current(m, notes, s) for s in x.split("|"))
+    upkeep |= remembered_now(v, "upkeep", notes)  # what a later plan showed
+    upkeep |= {s for kind in ("check", "recheck", "core") for s in remembered_now(v, kind, notes)  # a check archives what is wrong or
+               if (rel := v.find(s, ("archive",))) and v.read(rel).get("archived_why") != "faded"}  # answered; faded is another session's
     booked = {o[5:] for _, _, o in booked_now(v, start) if o.startswith("note:")}
     pairs = [{fol(s, n) if n is not None else m.get(s, s) for s in p.split("|")} for p, n in remembered_rows(v, "dream")]
     out = {"archive": [], "create": [], "held": held, "logged": set()}
@@ -217,6 +224,23 @@ def claimed(v: Vault, start: date) -> dict:
         elif kind == "claim" and caller == "sleep":
             out["logged"].add((d, slug))
     return out
+
+
+def succeeds_now(v: Vault, slug: str) -> str | None:
+    """The archived note slug became the successor of in the running sleep, None if there is none."""
+    if (start := started(v)) is None:
+        return None
+    rows, cur = v.rows("usage.tsv", 4), usage.renamer(v)
+    if (first := begin_row(v, start, rows)) is None or not any(
+            r[2] == usage.SUCCESSOR and cur(r[3], i, usage.today()) == slug for i, r in enumerate(rows) if i > first):
+        return None
+    for rel in v.scan("archive"):  # one taken back meanwhile (`restore`) needs no successor
+        try:
+            if slug in (n := v.read(rel)).get("superseded_by", []):
+                return n.slug
+        except SbError:
+            continue
+    return None
 
 
 def text_digest(raw: str, links=False) -> str:
@@ -368,11 +392,11 @@ def settle(v: Vault):
     save_snapshot(v, rows)
 
 
-def last_listed(v: Vault, notes: dict) -> dict:
-    """Current slug -> date of the last listed.tsv row that named it under verify after its last `verified:` (a
-    listing that a check followed no longer counts)."""
+def last_listed(v: Vault, notes: dict, log: str = LISTED) -> dict:
+    """Current slug -> date of the last row of log (listed.tsv, or again.tsv for the notes to check again) that named it under
+    verify after its last `verified:` (a listing that a check followed no longer counts)."""
     fol, out = usage.follower(v), {}
-    for d, s, n in v.rows(LISTED, 3):
+    for d, s, n in v.rows(log, 3):
         if (s := fol(s, usage.count(n))) in notes and d > str(notes[s].get("verified") or ""):
             out[s] = d
     return out
@@ -458,6 +482,28 @@ def backlog(v: Vault, day: date, settled=False) -> dict:
         rest = rest | {s for s in remembered_now(v, "verified", notes) if s in notes and at.get(s, digest(notes[s])) == digest(notes[s])}
     return {"inbox": len(inbox.undecided(v, day)), "verify": sum(not checked(n, snap) and s not in rest for s, n in notes.items()),
             "forget": len(usage.forget_candidates(v, day, usage.scores(v, day, s0)))}
+
+
+def old_checks(notes: dict, snap: dict, out: set, sc: list, day: date) -> tuple:
+    """The rows of sc (`usage.scores`) of the notes to check again, the most active first: (faded, never), those checked longer
+    ago than their stability and those a baseline took over without a check. out: notes left out (parked, forget candidates)."""
+    pool = [x for x in sorted(sc, key=usage.active) if x[0] in notes and x[0] not in out and checked(notes[x[0]], snap)]
+    return ([x for x in pool if (c := checked_on(notes[x[0]])) and (day - c).days > x[4]],
+            [x for x in pool if not notes[x[0]].get("verified")])
+
+
+def old_state(v: Vault, day: date, sc: list) -> dict:
+    """The stock of old checks for `sb stats` and `sb review`: faded and never as in `old_checks`, done: those the sleeps of
+    the last WEEK days settled, coming: those that fade within the next WEEK days."""
+    notes = load(v)
+    out = parked(v, day, notes) | {x[0] for x in usage.forget_candidates(v, day, sc)}
+    snap = snapshot(v)
+    faded, never = old_checks(notes, snap, out, sc, day)
+    soon = old_checks(notes, snap, out, sc, min(day, date.max - timedelta(days=usage.WEEK)) + timedelta(days=usage.WEEK))[0]
+    now = datetime.fromisoformat(usage.stamp(day))
+    done = sum(p["hot_done"] for at, r in usage.sleep_rows(v, day) if now - at <= timedelta(days=usage.WEEK)
+               and (p := usage.part_row(r))["hot_logged"])
+    return {"faded": len(faded), "never": len(never), "done": done, "coming": len(soon) - len(faded)}
 
 
 def load(v: Vault) -> dict:
@@ -709,21 +755,27 @@ def plan(v: Vault, idx, day: date) -> str:
         touched.add("inbox:" + x[0] if k == "inbox" else x if k == "verify" else x[0])
         size[k] += 1
     # verify (b): a check fades like the note it checked, so a note checked longer ago than its stability comes up
-    # again, the most active first; then the notes a baseline took over without a check, the most active first. Never
-    # a forget candidate: whether it is still needed comes first
+    # again; with them the notes a baseline took over without a check. Each the most active first, one of each in turn:
+    # faded checks keep coming in, so notes never checked would wait behind them for good. Never a forget candidate:
+    # whether it is still needed comes first
     out_c = {x[0] for x in cands}
-    pool = [x for x in sorted(sc, key=usage.active) if x[0] in notes and x[0] not in out_c and x[0] not in rest
-            and checked(notes[x[0]], snap)]
-    again = ([x for x in pool if (c := checked_on(notes[x[0]])) and (day - c).days > x[4]]
-             + [x for x in pool if not notes[x[0]].get("verified")])
+    # One the last finished sleep listed and left goes behind the others once (as with new notes), so notes nothing settles never
+    # hold the places, and the list of a sleep that died comes back; this sleep's own list stays first in a later plan
+    mine = remembered_now(v, "recheck", notes) if live else set()
+    left_on = last_listed(v, notes, AGAIN)
+    faded, never = (sorted(xs, key=lambda x: (x[0] not in mine, x[0] not in mine and x[0] in left_on and left_on[x[0]] >= since))
+                    for xs in old_checks(notes, snap, out_c | rest, sc, day))
+    again = [x for two in zip_longest(faded, never) for x in two if x]
+    later = live and bool(remembered(v, "planrow"))
+    if later:  # the first plan set what this sleep checks again: a later one that filled up its room would keep the sleep from ending
+        again = [x for x in again if x[0] in mine]
     # they only join a plan that holds all waiting inbox and verify work (deferred forgetting does not hurry and blocks
     # nothing), up to the reach learned from their own rest (`usage.observations`), and as the sleeper reads them in one
-    # list with the new notes: once such a list was left unfinished in the week, only up to the longest one a sleep finished
-    short = any(usage.unfinished(*p["verify"]) for p in week if "verify" in p)
-    reach = 0 if rest_q["inbox"] or rest_q["verify"] else min(limits.get("verify", budget), short and usage.finished(week, "verify") or budget)
+    # list with the new notes: once such a list was too long in the week, only up to the longest one a sleep got through
+    reach = 0 if rest_q["inbox"] or rest_q["verify"] else min(limits.get("verify", budget), usage.longest_list(week) or budget)
     verify_b = []
     for x in again:
-        if len(verify_b) >= limits.get("recheck", budget) or len(verify_a) + len(verify_b) >= reach:
+        if len(verify_b) >= min(limits.get("recheck", budget), RECHECKS) or len(verify_a) + len(verify_b) >= reach:
             break
         if x[0] in touched or len(touched) < budget:
             verify_b.append(x)
@@ -757,6 +809,7 @@ def plan(v: Vault, idx, day: date) -> str:
         rem("held", [f"{k}:{held[k]}" for k in usage.PARTS])  # work that waited and found no room: the evidence for more
         busy = set(verify_a) | fading | {x for p in dup for x in p}  # a note to check again already in other work counts there
         rem("hot", [x[0] for x in verify_b if x[0] not in busy])  # the notes to check again: done only once verified
+    rem("upkeep", [x[0] for x in forget] + [x for p in dup for x in p])  # every plan: a later one may show more to archive
     rem("check", verify_a)  # every plan: the notes to check this sleep may verify or park (a later plan adds new ones)
     rem("recheck", [x[0] for x in verify_b])  # every plan: the notes to check again it listed, also those in other work
     if live:
@@ -790,12 +843,15 @@ def plan(v: Vault, idx, day: date) -> str:
     out += [f"- {s} [{t}] R={r:.2f} stability {S:.0f} days, last used {last_use.get(s)}" + (" (left over: settle it first)" * (k == 0 and s in left))
             for k, (s, t, r, S) in enumerate(forget)]  # one: the place forgetting is guaranteed; more would crowd out new work
     out += ["", f"## 4. Verify: {len(verify_a)} new or changed, {len(verify_b)} to check again",
-            "Check numbers against the sources and compare with the neighbours; then `sb sleep verified <slug> --via "
-            "<source or neighbour> --quote \"<number or phrase>\"`, naming what you compared it with (an entry of its sources "
-            "or a neighbour listed under it) and one number or phrase the note states that you found there, word for word: sb "
+            "Read the whole note first, also a changed one (a change leaves the other sentences as they were), and name its main claim (title and first sentence). Does the source carry that claim, and does it "
+            "still hold beside the neighbours and what the note itself says further down? Fix what does not. Then check the numbers against "
+            "the sources, and mark the note: `sb sleep verified <slug> --via "
+            "<source or neighbour> --quote \"<phrase or number>\"`, naming what you compared it with (an entry of its sources "
+            ", a file in a folder they name, or a neighbour listed under it) and what the note states that you found there, word for word, from "
+            "the main claim where you can: a phrase of two words or more, for a file also a name or a number of three digits. sb "
             "looks it up where it can read the source. Mark only what you checked: that a note came from an "
             "inbox line is no check. A note that neither a source nor its neighbours can check goes to `sb sleep "
-            "unverifiable <slug> \"reason\"` (refused while a source file exists). Fewer notes checked well beat many "
+            "unverifiable <slug> \"reason\"` (refused while a source file holds a number or phrase of it). Fewer notes checked well beat many "
             "checked in passing. The plan holds what a sleep gets done: work every note. Then the dream, once each note "
             "of this list is verified, parked or archived; notes waiting beyond it do not hold it up."]
     vias = []  # note|neighbour: what `sleep verified --via` takes besides the note's sources (`check_via`)
@@ -807,11 +863,23 @@ def plan(v: Vault, idx, day: date) -> str:
         listed.update(r[0] for r in comp)
         vias += [f"{s}|{r[0]}" for r in comp]
         out.append("  compare with: " + ("; ".join(f"{r[0]} ({r[4]})" for r in comp) or "none"))
+    if core := overtaken(v, notes, snap, out_c | rest, keys, dict(zip(txt, wsets)), day, set(verify_a), done_now,
+                          remembered_now(v, "core", notes) if later else None):
+        out += ["", "Core notes that newer notes may have overtaken (many notes link to them; checked before these were written). Read each "
+                "to its end beside the newer ones: where it states what no longer holds, fix it there, the head first, and link the note that "
+                "changed it. A check dates the whole note: check its main claim at its own source too, then `sb sleep verified <core> --via "
+                "<its source> --quote \"<phrase both state>\"` (a newer note only where it names no source); else leave it unmarked. They are "
+                "extra, no part of what a sleep must finish."]
+        for s, by in core:
+            out.append(f"- {s} (core, checked {notes[s].get('verified') or 'never'}) [{notes[s].get('type')}, {notes[s].folder}] newer: " + "; ".join(by))
+            vias += [f"{s}|{x}" for x in by]
+            listed.update([s, *by])
+        rem("core", [s for s, _ in core])
     rem("via", vias)
     out += ["", f"## 5. Dream: {len(dream)} candidate pairs" + (" (still open from this sleep's first plan)" if again else ""),
             "For each pair read both notes. Link them when they meet in substance: one names, uses, implements, corrects, "
             "measures or contradicts what the other states, or both share a mechanism, quantity or method. Add the link in both "
-            "notes under `## Links` with a half-sentence why. If the connection is real but unnamed and has rank, create a question "
+            "notes under `## Links` with a half-sentence why (where one note is full, in the other). If the connection is real but unnamed and has rank, create a question "
             "or concept note linking both. Use `sb sleep unrelated <a> <b> \"reason\"` only when they share words, not substance. "
             "The far pair needs a shared mechanism, quantity or method; a hunch with rank becomes a question note."]
     for a, b, kind in dream:
@@ -819,6 +887,41 @@ def plan(v: Vault, idx, day: date) -> str:
         out += [f"  {s} [{notes[s].get('type')}]: {sentence(notes[s].gist)}" for s in (a, b)]
     rem("planned", sorted(listed | {t for t in touched if not t.startswith("inbox:")} | {s for a, b, _ in dream for s in (a, b)}))
     return "\n".join(out) + "\n"
+
+
+def overtaken(v: Vault, notes: dict, snap: dict, out: set, keys, words_of: dict, day: date, listed: set, done: set, only: set | None = None) -> list:
+    """(core note, newer notes) for at most CORE core notes that notes written since their last check may have overtaken, those with
+    the most such notes first. A core note is one more notes link to than a note may link itself; newer is a note created within
+    the last WEEK days in the same project whose nearest notes (by the rare words of its title and gist) include it. A core note checked within these days rests, and one
+    in other work of the plan (out, listed) is read there. only: those a later plan of a sleep may repeat. Without this a core note stayed as it was: full of links it met no
+    new note in a dream, and its check compares it with its sources, not with what came since."""
+    inbound = Counter(t for n in notes.values() for t in n.targets if t != n.slug)
+    lim, hits = v.cfg["limits"]["links"], {}
+    recent = (day - timedelta(days=usage.WEEK)).isoformat() if day > date.min + timedelta(days=usage.WEEK) else ""
+    core = {s for s, n in notes.items() if inbound[s] > lim and s not in out and s not in listed and s not in done
+            and (only is None or s in only) and checked(n, snap) and str(n.get("verified") or n.get("updated") or n.get("created")) < recent}
+    folders = {notes[s].folder for s in core}
+    newer = [s for s, n in notes.items() if recent <= str(n.get("created")) <= day.isoformat() and n.folder in folders]
+    if not newer:
+        return []
+    holders: dict = {}  # word -> notes with it: whole words, in memory, so forty new notes cost no search of the index
+    for s, ws in words_of.items():
+        for w in ws:
+            holders.setdefault(w, []).append(s)
+    for s in newer:
+        ks, near = keys(f"{notes[s].get('title')} {notes[s].gist}", 0, 12), {}
+        for w in ks:
+            for o in (held := holders.get(w, ())):
+                if o != s:
+                    n, x = near.get(o, (0, 0.0))
+                    near[o] = n + 1, x + math.log(1 + len(notes) / len(held))
+        close = sorted((o for o, (n, _) in near.items() if 5 * n >= len(ks)), key=lambda o: (-near[o][1], o))[:NEAREST]
+        for o in close:
+            if o in core and notes[o].folder == notes[s].folder:
+                hits.setdefault(o, []).append(s)
+    shown = last_listed(v, notes, AGAIN)  # one a sleep left goes behind those not shown since their check, the longest ago first
+    top = sorted(hits, key=lambda c: (shown.get(c, ""), -len(hits[c]), -inbound[c], c))[:CORE]
+    return [(c, sorted(hits[c])[:3]) for c in top]
 
 
 def sentence(text: str, cap=200) -> str:
@@ -855,10 +958,10 @@ def parked(v: Vault, day: date, notes=None, s0: dict | None = None) -> set:
     """Current slugs of notes parked as unverifiable that still rest: unchanged since the last parking, and like a
     pair in `locked` resting for the stability the vault's initial one grows to by each further parking."""
     fol, rows = usage.follower(v), {}
-    for d, s, _, n, h in v.rows(UNVERIFIABLE, 5):
+    for d, s, _, n, h, src in v.rows(UNVERIFIABLE, 6):
         try:
             if (dd := date.fromisoformat(d)) <= day:
-                rows.setdefault(fol(s, usage.count(n)), []).append((dd, h))
+                rows.setdefault(fol(s, usage.count(n)), []).append((dd, h, src))
         except ValueError:
             continue
     if not rows:
@@ -866,14 +969,51 @@ def parked(v: Vault, day: date, notes=None, s0: dict | None = None) -> set:
     notes = load(v) if notes is None else notes
     base, snap, out = (s0 or usage.learned(v, day))[""], snapshot(v), set()
     for s, rs in rows.items():
-        if s not in notes or snap.get(s) == "-" or source_found(v, notes[s]):
+        if s not in notes or snap.get(s) == "-" or source_found(v, notes[s]) and not (
+                rs[-1][2] and (rs[-1][2] == sources_mark(v, notes[s]) or silent_sources(v, notes[s]))):
             continue
-        if not (ds := [d for d, h in rs if h == digest(notes[s])]) or rs[-1][1] != digest(notes[s]):
+        if not (ds := [d for d, h, _ in rs if h == digest(notes[s])]) or rs[-1][1] != digest(notes[s]):
             continue
         S, last = usage.replay({d: 1.0 for d in ds}, None, base)
         if usage.retrievability(S, (day - last).days) >= 0.5 - usage.EPS:
             out.add(s)
     return out
+
+
+def sources_mark(v: Vault, n) -> str:
+    """Size and time of the source files and folders of a note: a note parked beside a source that holds
+    nothing of it returns once a source changed and holds something of it. Asked by every command that counts waiting work, so
+    an unchanged file is not read."""
+    out = []
+    for e in n.get("sources", []):
+        if not (e and e != "TODO" and source_found(v, {"sources": [e]})):
+            continue
+        st = (source_file(v, e) or next(iter(folders(v, {"sources": [e]})), v.root)).stat()
+        out.append(f"{st.st_size}:{st.st_mtime_ns}")
+    return " ".join(out)
+
+
+def silent_sources(v: Vault, n) -> bool:
+    """No source of the note that exists holds a quote `check_quote` would take: no check against them can succeed, so the note may
+    be parked. A named file that is no text or over BIG bytes is not searched: it counts as one that says something. Of a folder
+    the first files are searched, and what cannot be read there says nothing."""
+    text, found = note_text(n), False
+    own, own_names = grips(text), names(f"{n.get('title')} {n.get('cue')} {n.body}")
+
+    def says(p, unread) -> bool:
+        if p.stat().st_size > BIG or (t := file_text(p)) is None:
+            return unread
+        return bool(own & grips(t)) or any(quote_re(x).search(t) for x in own_names)
+    for e in n.get("sources", []):
+        if not (e and e != "TODO" and source_found(v, {"sources": [e]})):
+            continue
+        found = True
+        if p := source_file(v, e):
+            if says(p, True):
+                return False
+        elif any(says(p, False) for d in folders(v, {"sources": [e]}) for p in folder_files(d)):
+            return False
+    return found
 
 
 def source_found(v: Vault, n) -> str | None:
@@ -911,7 +1051,8 @@ def held_pairs(v: Vault, notes, held) -> list:
 
 def dream_pairs(v: Vault, notes, sc, day, found, keys, near, cover, fresh, s0=None) -> list:
     """(a, b, kind) of unlinked notes worth a look: near pairs across projects and within one, seeded by new, changed and
-    active notes, then one far pair. Duplicates, saturated notes, locked pairs stay out; a note appears once."""
+    active notes, then one far pair. Duplicates, locked pairs and pairs of two full notes stay out (a full note is linked from
+    the other: the core notes are the full ones, and left out they met no new note any more); a note appears once."""
     lc, lim = v.cfg["lifecycle"], v.cfg["limits"]["links"]
     if not (want := lc["dream_pairs"]):
         return []
@@ -920,7 +1061,7 @@ def dream_pairs(v: Vault, notes, sc, day, found, keys, near, cover, fresh, s0=No
     def free(a, b) -> bool:
         return (a != b and a in notes and b in notes and b not in notes[a].targets and a not in notes[b].targets
                 and frozenset((a, b)) not in found and frozenset((a, b)) not in lock
-                and max(len(notes[a].targets), len(notes[b].targets)) < lim and cover(a, b) < lc["condense_coverage"])
+                and min(len(notes[a].targets), len(notes[b].targets)) < lim and cover(a, b) < lc["condense_coverage"])
 
     def pick(pool, kind, k, cap):
         for a, b in pool:
@@ -1035,7 +1176,7 @@ def checklist(v: Vault, notes, hot=False) -> set:
     plan showed (a note created or changed during the sleep joins a later plan); with hot also the notes to check again."""
     fol, m = usage.follower(v), usage.renames(v)
     return planned(v, notes) | {fol(x, n) if n is not None else current(m, notes, x)
-                                for kind in ("check", "hot", "recheck")[:1 + 2 * hot] for x, n in remembered_rows(v, kind)}
+                                for kind in ("check", "hot", "recheck", "core")[:1 + 3 * hot] for x, n in remembered_rows(v, kind)}
 
 
 def unlisted(slug: str, what: str) -> SbError:
@@ -1044,7 +1185,7 @@ def unlisted(slug: str, what: str) -> SbError:
 
 
 def unverifiable(v: Vault, slug: str, reason: str, day: date):
-    """Park a note no source or neighbour can check; it rests like a rejected pair (see `parked`)."""
+    """Park a note no source or neighbour can check, new or listed to check again; it rests like a rejected pair (see `parked`)."""
     if started(v) is None:
         raise SbError("sleep unverifiable works only during a sleep (sb sleep begin)")
     if not (rel := v.find(slug, ("notes",))):
@@ -1052,13 +1193,16 @@ def unverifiable(v: Vault, slug: str, reason: str, day: date):
     if not clean(reason):
         raise SbError("unverifiable needs a reason of one sentence")
     n = v.read(rel)
-    if slug not in checklist(v, {slug: n}):
+    if slug not in checklist(v, {slug: n}, hot=True):
         raise unlisted(slug, "parked")
-    if checked(n, snapshot(v)):
+    if slug in checklist(v, {slug: n}) and checked(n, snapshot(v)) or slug in remembered_now(v, "verified", {slug: n}):
         raise SbError(f"{slug} is checked; nothing to park")
+    mark = ""
     if p := source_found(v, n):
-        raise SbError(f"{slug} has a source at {p}; check it against that")
-    v.append(UNVERIFIABLE, day.isoformat(), slug, reason, len(v.rows("renames.tsv", 5)), digest(n))
+        if not silent_sources(v, n):
+            raise SbError(f"{slug} has a source at {p}; check it against that")
+        mark = sources_mark(v, n)
+    v.append(UNVERIFIABLE, day.isoformat(), slug, reason, len(v.rows("renames.tsv", 5)), digest(n), mark)
 
 
 def source_entries(n) -> set:
@@ -1084,8 +1228,69 @@ NUMBER = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?(?!\w)")  # a number standing al
 
 
 def normal(text: str) -> str:
-    """Text as a quote is compared: case folded, every run of white space one space."""
-    return " ".join(text.casefold().split())
+    """Text as a quote is compared: case folded, every run of white space one space, a decimal comma a point (also the {,} of
+    TeX), a number apart from the TeX macro in front of it, no $, and the small spaces of TeX spaces: $9{,}5$~mT is 9.5 mt."""
+    text = SPACE.sub(" ", text.replace("{,}", ",").replace("$", ""))
+    return COMMA.sub(".", " ".join(MACRO.sub(r"\1 ", text).casefold().split()))
+
+
+MACRO = re.compile(r"(\\[A-Za-z]+)(?=\d)")
+COMMA = re.compile(r"(?<=\d),(?=\d)")
+SPACE = re.compile(r"\\[,;: ]|(?<=[\w}])~(?=\w)")
+TOKEN = re.compile(r"\w[\w.-]*\w|\w")
+PLAIN = re.compile(r"\d+(?:\.\d+)?")
+CODE = re.compile(r"(?=.{5})(?=.*[a-z])(?:.*_.*|.*\w\.\w.*|.*[a-z]\d.*)")  # a name of the code or a file: tau_safety, plan.py
+RECHECKS = 10  # old notes a sleep checks again: with fifty the sleeper only looked for a quote (82 notes in 17 minutes, December 2026)
+BIG = 5_000_000  # bytes of a source `silent_sources` searches for any quote (about a second)
+NAME = re.compile(r"""(?<![\w:/.\\-])(?:
+    --[a-z][\w-]{2,}                            # an option: --exclusive
+  | [A-Za-z]{2,}:(?=[\w.-]{2})[A-Za-z0-9][\w.-]*\w   # a label: thm:a2
+  | (?=[\w./-]*[A-Za-z])[\w.-]+(?:/[\w.-]+){2,}  # a path of three parts or more
+  | [A-Za-z]{1,3}\d+(?:\.\d+)+                  # a numbered item: M8.1
+  | [A-Za-z]{3,}\d+                             # a short code: abc3
+  | (?=\w{8})[A-Za-z]*[a-z][A-Z]\w*             # a class or variable: HeatKernelStep
+  )(?!\w)""", re.X)
+YEAR = re.compile(r"20[2-9]\d")  # a year the vault lives in stands in any file; 2000 may be a length
+LONG = 16  # letters of a word that stands for itself: a class name (case is folded here) or a long compound
+
+
+def grips(text: str, alone: bool = True) -> set:
+    """The smallest pieces of a normalised text that show a note was compared with it: two words of their own in a row (stop words
+    between them count along), or a number and such a word; alone also a single number of three digits or more (no year), one with its unit, and a single code name or long word. One common
+    word shows nothing, nor does a number in a note: of 235 real checks against a neighbour 215 share such a phrase, of the same
+    notes with any other note of the project 67, while a number is shared with 190 of those."""
+    out, last, own = set(), None, {}
+    for m in TOKEN.finditer(text):
+        w = m[0]
+        if w not in own:
+            own[w] = "n" if PLAIN.fullmatch(w) else "w" if any(c.isalpha() for c in w) and prepare([w])[0] else ""
+        kind = own[w]
+        if w[0].isdigit() and text[max(m.start() - 1, 0):m.start()] in (".", ","):  # the end of a longer number: `quote_re` finds it nowhere
+            kind = ""
+        if alone and (kind == "n" and sum(c.isdigit() for c in w) > 2 and not YEAR.fullmatch(w) or kind == "w" and (len(w) >= LONG or CODE.fullmatch(w))):
+            out.add(w)
+        if last and text[last[1]:m.start()] != " ":  # a new clause
+            last = None
+        unit = alone and not kind and len(w) < 3 and w.isalpha() and w not in STOP  # 42 K: a unit is too short for a word of its own
+        if last and (kind and "w" in (kind, last[2]) or unit and last[2] == "n"):
+            out.add(text[last[0]:m.end()])
+        last = (m.start(), m.end(), kind) if kind else last and (last[0], m.end(), last[2])
+    return out
+
+
+def names(text: str) -> set:
+    """The names in a text as written (case tells a class name from a word), normalised: labels, paths, options, short codes, class
+    names, and a formula, a run without a space with three signs of TeX. Each stands for itself in a file, like a code name in `grips`."""
+    formulas = {w for w in (x.strip("$`.,;()") for x in text.split()) if len(w) >= 8 and sum(c in "\\_^{}=" for c in w) > 2}
+    return {normal(w) for w in {m[0] for m in NAME.finditer(text)} | formulas}
+
+
+def file_text(path: Path) -> str | None:
+    """The normalised text of a file, None if it is no text file."""
+    try:
+        return normal(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def quote_re(q: str):
@@ -1109,6 +1314,56 @@ def source_file(v: Vault, entry: str) -> Path | None:
     return None
 
 
+LOCAL = re.compile(r"[~\w.][\w.~*+-]*(?:/[\w.~*+-]*)+")  # reads like a path on this computer
+DOI = re.compile(r"10\.\d{4,}/")
+
+
+def no_file(v: Vault, entry: str) -> str | None:
+    """What a source entry without a file (`source_file`) names on this computer: a folder, a device, a path that is gone; None where
+    it names nothing local (a URL, a DOI, a talk): that stays a name."""
+    roots = [v.root / r for r in v.cfg["source_roots"]] or [v.root]
+    for c in [entry] + [w for w in (x.strip("()[]{}<>,;:\"'").removesuffix(".") for x in entry.split()) if "/" in w and re.search(r"\w", w)]:
+        if "://" in c or DOI.match(c):
+            continue
+        try:
+            if any((r / c).exists() for r in roots):
+                return c
+        except (OSError, ValueError):
+            pass
+        if LOCAL.fullmatch(c) and (c == entry or c.count("/") > 1 or c.endswith("/")):
+            return c
+    return None
+
+
+def folders(v: Vault, n) -> list:
+    """The folders the note's `sources:` name: a file in one is a source of the note."""
+    roots = [v.root / r for r in v.cfg["source_roots"]] or [v.root]
+    out = []
+    for e in sorted(source_entries(n)):
+        if re.search(r"\w", e) and "://" not in e:
+            try:
+                out += [r / e for r in roots if (r / e).is_dir()]
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def in_folder(v: Vault, n, via: str) -> bool:
+    """Whether via is a file in a folder the note's `sources:` name."""
+    return (p := source_file(v, via)) is not None and any(p.resolve().is_relative_to(d.resolve()) for d in folders(v, n))
+
+
+def folder_files(path: Path) -> list:
+    """The files of a folder `silent_sources` looks into, hidden ones aside: the first 200 it meets."""
+    out = []
+    for at, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d[0] != ".")
+        out += [Path(at) / f for f in sorted(files) if f[0] != "."]
+        if len(out) >= 200:
+            break
+    return out[:200]
+
+
 def in_file(path: Path, q: str) -> bool | None:
     """Whether the normalised quote q stands in the text file (lines count as white space); None if it is no text file."""
     rx, tail = quote_re(q), ""
@@ -1118,6 +1373,8 @@ def in_file(path: Path, q: str) -> bool | None:
                 buf = tail + " " + normal(line)
                 if rx.search(buf):
                     return True
+                if not line.strip():  # an empty line is white space like any other
+                    continue
                 tail = buf[-(len(q) + 1):]
     except (OSError, UnicodeDecodeError):
         return None
@@ -1130,11 +1387,17 @@ def note_text(n) -> str:
 
 
 def witness(v: Vault, n, via: str):
-    """What a check against via can be read in: ('file', path) for a source entry that is a local text file, ('note', text)
-    for a neighbour note; None for a source sb cannot read (not local, no text file), which stays as it was: a name."""
-    if via in source_entries(n):
+    """What a check against via can be read in: ('file', path) for a source entry that is a local text file, or such a file in a
+    folder the entries name, ('note', text) for a neighbour note; None for a source sb cannot read (not local, no text file): a
+    name. What is no file checks nothing and is refused: a folder, a device, a path that is gone, the note itself."""
+    if via in source_entries(n) or in_folder(v, n, via):
+        way = "name the file you compared the note with or a neighbour, or park the note with `sb sleep unverifiable`"
         if (p := source_file(v, via)) is None:
+            if gone := no_file(v, via):
+                raise SbError(f"--via {via}: {gone} is no file sb finds, so nothing was compared with it; {way}")
             return None
+        if p.resolve() == (v.root / n.rel).resolve():
+            raise SbError(f"--via {via} is the note itself; {way}")
         try:
             with open(p, encoding="utf-8") as f:
                 f.read(4096)
@@ -1144,32 +1407,36 @@ def witness(v: Vault, n, via: str):
     return ("note", note_text(v.read(rel))) if (rel := v.find(via, ("notes",))) else None
 
 
-def check_quote(v: Vault, slug: str, n, via: str, quote: str | None):
+def check_quote(v: Vault, slug: str, n, via: str, quote: str | None) -> bool:
     """A check shows what it found (FB 5): a number or phrase the note states that stands word for word, as sb compares text
-    (case and white space aside), in the source file or the neighbour named by `--via`. A source sb cannot read needs none.
-    A quote with no number and no word of its own (only stop words) shows nothing."""
-    if (w := witness(v, n, via)) is None:
-        return
-    q = normal(quote or "")
-    where = f"the file {w[1]}" if w[0] == "file" else f"the note {via}"
+    (case and white space aside), in the source file or the neighbour named by `--via`. In a source sb cannot read it looks nothing
+    up, but the note has to state the quote all the same. A quote without a grip (`grips`: two words of its own, a number and a word,
+    in a file also a number, a code name or one of `names`) shows nothing. Returns whether sb looked the quote up."""
+    w, q = witness(v, n, via), normal(quote or "")
+    kind = w[0] if w else "name"
+    where = {"file": f"the file {w and w[1]}", "note": f"the note {via}", "name": "a source sb cannot read"}[kind]
     if not q:
-        raise SbError(f"{slug}: --via {via} is {where}, which sb can read, so say what you found there: `--quote` a number or "
+        raise SbError(f"{slug}: --via {via} is {where}, so say what you found there: `--quote` a number or "
                       "phrase of the note that it states too (one --quote per note, in the order of the notes)")
-    if not (NUMBER.search(q) or prepare(words(fold(q)))[0]):
-        raise SbError(f"{slug}: the quote {quote!r} has no number or word of its own; quote a number or phrase the note states")
+    if not grips(q, kind != "note") and not (kind != "note" and names(quote)):
+        raise SbError(f"{slug}: the quote {quote!r} shows no comparison; quote " + ("a number of three digits or more, a name or "
+                      if kind != "note" else "") + "a phrase of two words or more that both state")
     if not quote_re(q).search(note_text(n)):
         raise SbError(f"{slug}: the quote {quote!r} is not in the note (title, cue or text); quote what the note states")
+    if w is None:
+        return False
     found = in_file(w[1], q) if w[0] == "file" else bool(quote_re(q).search(w[1]))
     if found is False:  # None: the file turned out to be no text file after all, as unreadable as a source not local
         raise SbError(f"{slug}: the quote {quote!r} is not in {where}; compare what the note states with it and quote what both "
                       "say, or park the note with `sb sleep unverifiable`")
+    return found is not None
 
 
 def check_via(v: Vault, slug: str, n, via: str):
     """A check names what the note was compared with: an entry of its `sources:`, or a neighbour that bears on it: in a
     sleep whose plan ran, one a plan of it gave the note to compare with; else a note it links to or that links to it.
     Any note at all would let through a check that nothing backs."""
-    if via in source_entries(n):
+    if via in source_entries(n) or in_folder(v, n, via):
         return
     if via == slug:
         raise SbError(f"{slug} cannot be checked against itself; name a source or a neighbour note")
@@ -1203,13 +1470,14 @@ def mark_verified(v: Vault, slugs, day: date, via: str | None = None, quotes: li
                 raise unlisted(bad[0], "verified")
         if not clean(via or ""):
             raise SbError("sleep verified needs --via: the source or neighbour note each note was checked against")
+    looked = [True] * len(slugs)
     if clean(via or ""):
         if quotes and len(quotes) != len(slugs):
             raise SbError(f"{len(quotes)} --quote for {len(slugs)} notes: give one per note, in the order of the notes")
         for k, (s, r) in enumerate(zip(slugs, rels)):
             n = v.read(r)
             check_via(v, s, n, clean(via))
-            check_quote(v, s, n, clean(via), quotes[k] if quotes else None)
+            looked[k] = check_quote(v, s, n, clean(via), quotes[k] if quotes else None)
     with v.locked():
         texts = []
         for rel in rels:
@@ -1220,7 +1488,7 @@ def mark_verified(v: Vault, slugs, day: date, via: str | None = None, quotes: li
         for rel, parts in zip(rels, texts):
             if not fm_end(parts):
                 raise SbError(f"{rel}: the frontmatter is not closed; fix the note first")
-        for s, rel, parts in zip(slugs, rels, texts):
+        for k, (s, rel, parts) in enumerate(zip(slugs, rels, texts)):
             end = fm_end(parts)
             i = next((i for i in range(1, end) if parts[i].startswith("verified:")), None)
             lo, hi = (end, end) if i is None else (i, i + 1)
@@ -1230,7 +1498,8 @@ def mark_verified(v: Vault, slugs, day: date, via: str | None = None, quotes: li
             remember(v, "verified", [s])
             remember(v, "vhash", [f"{s}|{text_digest(text)}"])
             if via and started(v) is not None:
-                v.append(VERIFIED, day.isoformat(), s, clean(via), len(v.rows("renames.tsv", 5)))
+                v.append(VERIFIED, day.isoformat(), s, clean(via), len(v.rows("renames.tsv", 5)),
+                         ("" if looked[k] else "unchecked: ") + clean(quotes[k] if quotes else ""))
     return rels
 
 
@@ -1245,7 +1514,7 @@ def leftover(v: Vault, day: date, start: date) -> tuple:
 def leftover_parts(v: Vault, day: date, start: date) -> tuple:
     """`leftover` and, per part, (budget, size, left) of the first plan: inbox lines not booked; verify notes neither
     verified nor checked (parked ones out of size and left); 'hot': the notes to check again the plan listed and of them
-    those not verified (in the size and the left of the total, which `usage.total` takes out again); forget candidates still candidates, and the two notes of
+    those still open, neither verified nor archived nor parked (in the size and the left of the total, which `usage.total` takes out again); forget candidates still candidates, and the two notes of
     a condense pair that none of archive, link, `sleep unrelated` or an edit in this sleep settled. Condense counts
     only in its part, so the total stays as in sb <= 0.3.6."""
     work = dict(remembered_rows(v, "work"))
@@ -1262,8 +1531,8 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
         if k in usage.PARTS and usage.digits(n):
             held[k] = int(n)
     left_k = dict.fromkeys(usage.PARTS, 0)
-    park = f_left = hot_n = hot_open = 0
-    if work:
+    park = f_left = hot_n = hot_open = hot_park = 0
+    if work or remembered(v, "hot"):  # a plan of nothing but notes to check again is work too
         m, fol = usage.renames(v), usage.follower(v)
         booked = {i for i, d, o in booked_now(v, start) if o != "expired"}
         s0 = usage.learned(v, day)
@@ -1300,16 +1569,20 @@ def leftover_parts(v: Vault, day: date, start: date) -> tuple:
         # place of one left on it; the notes to check again are part of verify, done only once verified
         hot = {follow(x, n) for x, n in remembered_rows(v, "hot")}
         extra = {s for s in done if s not in checking and s not in hot}
-        hot_n, hot_open = len(hot), len(hot - done)
+        # one the sleep archived is settled, one it parked is out of the size too: neither was left for want of room
+        hot_park = len((hot & rest) - done)
+        hot_n, hot_open = len(hot) - hot_park, len((hot & set(notes)) - done - rest)
         left_k["verify"] = max(left_k["verify"] - len(extra), 0)
     total_left = left_k["inbox"] + left_k["verify"] + f_left + hot_open  # a note to check again left unverified is not done
-    size = max(size - park, 0)
+    size = max(size - park - hot_park, 0)
     parts = {}
     for k, (b, n) in plan.items():
         n = max(n - park, 0) if k == "verify" else n
         parts[k] = (b, n, min(left_k[k], n), held.get(k, ""))
     if parts:
-        parts["hot"] = (hot_n, hot_open)  # the notes to check again listed, and of them not verified (columns 27 and 28)
+        parts["hot"] = (hot_n, hot_open)  # the notes to check again listed, and of them still open (columns 27 and 28)
+    if hot_park:
+        parts["hot_parked"] = hot_park  # apart from `parked`, which counts work that waits (`usage.part_row`)
     return size, min(total_left, size), park, parts
 
 
@@ -1378,6 +1651,9 @@ def finish(v: Vault, summary: str, day: date, out_of_time: bool | None = None) -
             if (d, s) not in claims["logged"]:  # a done run again after a crash claims nothing twice
                 v.append("usage.tsv", d, "sleep", "claim", s)  # the note is the sleep's: it counts not for the day's limit
         settle(v)
+        now_, held_ = load(v), remembered_now(v, "verified")
+        for s in sorted((remembered_now(v, "recheck", now_) | remembered_now(v, "core", now_)) & set(now_) - held_ - parked(v, day, now_)):
+            v.append(AGAIN, day.isoformat(), s, len(v.rows("renames.tsv", 5)))
         cols = [x for k in usage.PARTS for x in (parts.get(k) or ("", "", "", ""))[:3]] if parts else []
         tail = [after["inbox"], after["verify"], after["forget"], *((parts.get(k) or ("",) * 4)[3] for k in usage.PARTS),
                 *parts["hot"]] if parts else []
@@ -1398,6 +1674,6 @@ def finish(v: Vault, summary: str, day: date, out_of_time: bool | None = None) -
             + [f"slept {day}: {len(booked)} inbox lines settled ({prom} promoted), {len(expired)} expired, {use['archive']} archived, "
                f"{use['create']} created, {use['veto']} vetoes"
                + (f"; {left} of {size} planned items left undone" if left else "")
-               + (f"; {park} parked as unverifiable" if park else "")]
+               + (f"; {both} parked as unverifiable" if (both := park + parts.get("hot_parked", 0)) else "")]
             + [f"expired {i}: {sentence(text.get(i, ''), 80)}" for i in expired]
             + [f"dream: {len(linked)} linked, {len(nope)} unrelated, {len(shown) - len(linked) - len(nope)} open of {len(shown)}"] * bool(shown))

@@ -276,7 +276,7 @@ def test_a_line_settled_by_resolve_is_said_as_gone_with_its_text(tmp_path, monke
     v = make_vault(tmp_path)
     i = cap(v, "gamma is busy", "--now")[0]
     start(v, monkeypatch)
-    sb(v, "inbox", "resolve", i, *(("--drop",) if how == "drop" else ("--note", "scheme-choice")))
+    sb(v, "inbox", "resolve", i, *(("--drop",) if how == "drop" else ("--note", "scheme-choice", "--anyway")))
     assert prompt(v, monkeypatch) == (0, block(GONE_HEADER, (i, "2026-12-05 12:00", "gamma is busy")), "")
     assert prompt(v, monkeypatch) == (0, "", "")
 

@@ -109,7 +109,7 @@ def sleep_rows(root):
 
 def source_file(root, rel="data/x.csv"):
     (root / rel).parent.mkdir(parents=True, exist_ok=True)
-    (root / rel).write_text("1,2\n")
+    (root / rel).write_text("1,2\n" + "".join(f"# alpha{i}x beta{i}x\n" for i in range(9)))  # it states the titles of `mk`
 
 
 # ---- 1. refusals and what is allowed --------------------------------------------------------------------------------
@@ -187,12 +187,12 @@ def test_source_roots_decide_where_a_source_is_looked_for(tmp_path):
     toml.write_text('source_roots = ["../proj", "../other"]\n' + toml.read_text(), encoding="utf-8")
     assert Vault(root).cfg["source_roots"] == ["../proj", "../other"]
     (tmp_path / "other").mkdir()
-    (tmp_path / "other" / "o.py").write_text("x = 1\n")
+    (tmp_path / "other" / "o.py").write_text("x = 1  # alpha2x beta2x\n")
     mk(root, "n1", 1, extra={"sources": "[src/p.py]"})
     mk(root, "n2", 2, extra={"sources": "[o.py]"})
     mk(root, "n3", 3, extra={"sources": "[src/missing.py]"})
     (tmp_path / "proj" / "src").mkdir(parents=True)
-    (tmp_path / "proj" / "src" / "p.py").write_text("x = 1\n")
+    (tmp_path / "proj" / "src" / "p.py").write_text("x = 1  # alpha1x beta1x\n")
     plan_begin(root)
     code, _, err = mark(root, "n1")
     assert code == 2 and "n1 has a source at src/p.py; check it against that" in err  # in the first root
@@ -255,7 +255,7 @@ def test_source_found_takes_the_whole_entry_or_a_word_of_it(tmp_path):
     for slug, srcs in (("n1", "[data/a.csv]"), ("n2", "[see the table in data/a.csv (column 2).]"),
                        ("n3", "[my data/c d.csv]"), ("n4", "[data/b.csv, data/a.csv]")):
         p = path(root, slug)
-        p.write_text(p.read_text(encoding="utf-8").replace("sources: [src/ftcs.py]", f"sources: {srcs}"), encoding="utf-8")
+        p.write_text(p.read_text(encoding="utf-8").replace("sources: [ftcs run of 2026]", f"sources: {srcs}"), encoding="utf-8")
     assert [found(root, s) for s in ("n1", "n2", "n3", "n4")] == ["data/a.csv", "data/a.csv", "my data/c d.csv", "data/b.csv"]
 
 
@@ -359,14 +359,20 @@ def test_refused_for_a_note_the_budget_left_out_of_the_plan(tmp_path, monkeypatc
     assert mark(root, one)[0] == 0
 
 
-def test_a_checked_note_of_verify_b_is_not_on_the_list(tmp_path):
-    """E2: after a baseline the notes are checked; the plan shows them as 'most active' but they are no work items."""
+def test_a_note_listed_to_check_again_can_be_parked_one_not_listed_cannot(tmp_path, monkeypatch):
+    """E2: after a baseline the notes are no work items, yet the plan lists them to check again: one whose source is gone is
+    parked like a new note, else it stays open in every sleep and its list counts as too long (December 2026)."""
+    monkeypatch.setattr(usage, "B0", 2)
+    monkeypatch.setattr(usage, "B_MIN", 1)
     root = vault_with(tmp_path, "n0", "n1", "n2")
     assert sb(root, "sleep", "baseline")[0] == 0
     plan_begin(root)
-    assert verify_slugs(verify_section(root)) and listed(root) == set()
-    code, _, err = mark(root, "n0")
-    assert code == 2 and OFF_LIST.format("n0") in err and parked(root) == set()
+    again = verify_slugs(verify_section(root))
+    (other,) = {"n0", "n1", "n2"} - set(again)
+    assert len(again) == 2 and listed(root) == set()
+    code, _, err = mark(root, other)
+    assert code == 2 and OFF_LIST.format(other) in err and parked(root) == set()
+    assert mark(root, again[0])[0] == 0 and parked(root) == {again[0]}
 
 
 def test_refused_for_a_note_listed_and_checked(tmp_path):
@@ -423,7 +429,7 @@ def test_the_row_holds_day_slug_reason_renames_and_digest(tmp_path):
     code, out, err = mark(root, "n1", "a  reason\twith   blanks")
     assert code == 0 and out == OUT.format("n1") + "\n" and err == ""
     rows = [ln.split("\t") for ln in (root / ".sb" / "unverifiable.tsv").read_text(encoding="utf-8").splitlines()]
-    assert rows == [[TODAY.isoformat(), "n1", "a reason with blanks", "1", sleep.digest(note(root, "n1"))]]
+    assert rows == [[TODAY.isoformat(), "n1", "a reason with blanks", "1", sleep.digest(note(root, "n1")), ""]]  # the last: no source file
     assert len(rows[0][4]) == 40  # a sha1
     assert path(root, "n1").read_text(encoding="utf-8") == before  # parking is no edit and no verification
     assert not note(root, "n1").get("verified")

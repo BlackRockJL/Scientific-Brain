@@ -264,7 +264,7 @@ def test_stats_on_the_demo_vault(tmp_path):
                  "learned: a new note rests ", "a sleep takes 40 items", "last sleep: never", "sleep due: never slept"):
         assert part in out, part
     assert "no longer read" not in out  # the demo sb.toml holds no retired section
-    sb(v, "inbox", "resolve", "5c4c87", "--note", "scheme-choice")
+    sb(v, "inbox", "resolve", "5c4c87", "--note", "scheme-choice", "--anyway")
     sb(v, "inbox", "resolve", "c0e92f", "--drop")
     sb(v, "inbox", "resolve", "d51838", "--wait")
     out = sb(v, "stats")[1]
